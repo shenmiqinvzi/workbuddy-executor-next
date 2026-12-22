@@ -14,11 +14,15 @@
 
 ```powershell
 npm test
-npm run test:desktop
+npm run test:unit
+npm run test:acceptance
+npm run test:all
 npm run audit:legacy
 npm run licenses
 npm run benchmark
 ```
+
+`npm test` 运行全部 Node 测试（单元 `test/*.test.mjs` + 验收 `test/acceptance/*.test.mjs`）；`npm run test:desktop` 单独运行 Windows 桌面协议测试；`npm run test:all` 为 Node 测试加桌面测试。测试数量以完整的 `docs/reports/npm-test-full.txt` 为准，不能从旧文档复制或自行编造。
 
 ## 3. 代码规范
 
@@ -33,10 +37,11 @@ npm run benchmark
 
 ## 4. 测试要求
 
-- `npm test` 必须全部通过；新增功能/修复应有对应回归测试。
-- 涉及 Windows 桌面协议层时运行 `npm run test:desktop`。
+- `npm test` 中的自动化断言必须全部通过；新增功能/修复应有对应回归测试。`test/acceptance` 中依赖真实环境自动通过的项应如实标注 `skip`，例如 V15 需要第二台真实 Windows 物理机证据。
+- 涉及 Windows 桌面协议层时运行 `npm run test:desktop`；需要一次跑完 Node 与桌面测试时运行 `npm run test:all`。
 - 涉及状态机/恢复/取消逻辑时至少覆盖：正常路径、非法转换、冲突 revision、重启/租约恢复、停止证据。
-- 不要使用 mock 成功结果替代真实 HTTP、SQLite、子进程或 SSE 路径；如确需伪造外部服务，仅限测试替身，并在测试名/文档中说明边界。
+- 涉及兼容层时同时验证 `/v1` HTTP、旧 MCP 工具、JS 客户端和共享 `TaskService`/SQLite 状态；宿主专属且无法安全映射的工具必须显式返回 `UNSUPPORTED_LEGACY_TOOL`，不要伪造成功。
+- 不要使用 mock 成功结果替代真实 HTTP、SQLite、子进程或 SSE 路径；如确需伪造外部服务，仅限测试替身，并在测试名/文档中说明边界。自动化测试通过不等于真实 Codex/WorkBuddy/DSH 宿主、第二台物理机或外部审查模型 E2E 通过。
 - 性能基准只代表本地微基准，不得冒充端到端模型性能。
 
 ## 5. 提交与评审
@@ -56,11 +61,11 @@ docs(provenance): 更新来源审计结果
 - 不得从历史 `workbuddy-executor-community` / `codex-workbuddy-gateway` 或任何许可证不清的来源复制源码、测试、截图、字体或文档正文。
 - 如要实现兼容行为，请以公开协议和独立编写的需求/测试为依据；在说明中标注来源边界。
 - 不得引入真实密钥、个人隐私路径、账号凭据或客户数据。
-- 对外发布（创建远端、推送、打标签或分发构建产物）前须经项目负责人确认，并重跑来源审计与许可证清单。
+- 仓库已配置 GitHub `origin`，当前在 `feature/full-functional-parity` 分支开发；新增/更改远端、推送、合并、打标签或分发构建产物前须经项目负责人确认，并重跑来源审计与许可证清单。本地测试通过不代表合并/发布验收完成。
 
 ## 7. 已知限制的维护方式
 
-未实现功能（原生 WorkBuddy 桌面队列、macOS LaunchAgent、DSH 完整编排、TLS/RBAC、自动审查策略等）见 `docs/FEATURE_MATRIX.md` 与 `docs/THESIS.md`。新增实现后请更新能力表并附测试证据，而不是把限制描述悄悄改为已完成。
+未实现、仅兼容映射或仍缺真实验证的功能（原生 WorkBuddy 桌面队列、macOS LaunchAgent、TLS/RBAC、完整旧 Agent Hub 行为、真实宿主端到端等）见 `docs/FEATURE_MATRIX.md` 与 `docs/THESIS.md`。新增实现后请更新能力表并附自动化测试与真实验证证据，区分“已实现并自动化”与“真实环境仍 BLOCKED”；不要把限制描述悄悄改为已完成，也不要宣称全量兼容。
 
 ## 8. 安全披露
 

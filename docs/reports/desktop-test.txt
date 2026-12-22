@@ -1,12 +1,32 @@
-
-> workbuddy-executor-next@0.1.0 test:desktop
-> dotnet run --project desktop/WorkBuddyNext.Desktop.Tests/WorkBuddyNext.Desktop.Tests.csproj -c Release
+Command: dotnet run --project desktop/WorkBuddyNext.Desktop.Tests/WorkBuddyNext.Desktop.Tests.csproj -c Release
+UTC: 2026-12-22T09:28:18.2370944Z
+ExitCode: 0
 
 PASS HealthUsesBearer
 PASS ListTasksBuildsQuery
+PASS ListTasksFilteredQueryBuildsPayload
+PASS ListTasksRejectsInvalidRanges
 PASS CreateTaskSendsExplicitSelection
+PASS TaskDetailEndpointsUseEncodedId
+PASS EventQueryRejectsInvalidCursor
+PASS ExportAndInfoEndpointsUseExpectedRoutes
 PASS ConfirmStopSendsEvidence
 PASS ActionsSendRevisionAndAttempt
+PASS ResumeSendsInputAndIdentity
+PASS ResumeRejectsMissingInput
+PASS ResumeMapsInputRequiredError
+PASS ReviewSubmissionSendsPayload
+PASS ReviewRejectsInvalidArguments
+PASS ReviewMapsEvidenceStaleError
+PASS WorkspacesUnsupportedMapsToGatewayException
 PASS ErrorResponseMapsToGatewayException
+PASS ErrorFallbackMessageAndRequestIdHeader
+PASS InvalidJsonSuccessIsRejected
+PASS TransportFailureMapsToNetworkError
+PASS TimeoutMapsToTimeoutError
+PASS CallerCancellationIsNotWrapped
+PASS UrlAndTokenValidation
 PASS InvalidUrlIsRejected
-All desktop gateway client tests passed.
+PASS TaskIdsAndAttemptsAreValidated
+PASS TaskFilterMatchesStateAndSearch
+All 27 desktop gateway client tests passed.

@@ -1,0 +1,38 @@
+{
+  "host": "codex",
+  "model": "gpt-6.2-sol",
+  "taskId": "task_c7255f59b196269b9cb7",
+  "state": "accepted",
+  "accepted": true,
+  "attempt": "att_020b91f787694a6489f6",
+  "attemptState": "completed",
+  "result": {
+    "text": "Created [answer.txt](<TEMP>/wbx-real-codex-kSuvzn/workspace/answer.txt) and verified it contains exactly `CODEX_E2E_OK` with no trailing newline. The command wrote only `answer.txt`. Changes elsewhere were not independently checked."
+  },
+  "stop": {
+    "confirmed": true,
+    "source": "process_exit",
+    "at": "2026-12-22T08:42:19.420Z",
+    "taskId": "task_c7255f59b196269b9cb7",
+    "attemptId": "att_020b91f787694a6489f6",
+    "requestId": "nreq_26ef8001751144ec97f5",
+    "pid": 25932,
+    "exitCode": 0,
+    "signal": null
+  },
+  "checks": [
+    {
+      "id": "chk_dd8dd85d191e4b94be08",
+      "status": "passed",
+      "exitCode": 0
+    }
+  ],
+  "semanticReview": {
+    "ok": true,
+    "verdict": "passed",
+    "independent": true,
+    "reviewer": "smoke-file-verifier",
+    "summary": "The isolated answer.txt artifact matches CODEX_E2E_OK and its manifest hash."
+  },
+  "workspace": "<TEMP>/wbx-real-codex-kSuvzn/workspace"
+}

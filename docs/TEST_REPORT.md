@@ -1,100 +1,83 @@
 # 测试报告
 
-## 1. 测试环境
+## 1. 测试环境与证据快照
 
 - 日期：2026-12-22（Asia/Shanghai）
 - OS：Windows 11（`win32 10.0.26100 x64`）
 - CPU：13th Gen Intel(R) Core(TM) i7-13700H
 - Node.js：v24.19.0
 - .NET SDK：10.0.401
-- Git：2.54.0.windows.1（见工程记录）
 - 项目位置：当前仓库根（以下路径均相对于仓库根）
 - 数据库：`node:sqlite` 内置 SQLite；测试使用临时目录/内存数据库
+- 最终源码冻结清单：[docs/reports/source-snapshot-sha256.txt](reports/source-snapshot-sha256.txt)（138 个 `src/test/scripts/desktop/skills/plugins/package*` 文件，清单 SHA-256 `a6fe8bb7ac4fd1b064a42de1e540808ccadee77a785bb79e5d4fd6b24ee1270e`）。测试与文档在未提交的 `feature/full-functional-parity` 工作树上运行；清单可用于核对后续提交是否只包含文档变化。
 
-## 2. 执行命令与结果
+## 2. 执行命令与最终结果
+
+以下结果来自源码冻结后的真实命令输出，原始日志保存在 `docs/reports/`。
 
 ```powershell
-npm test
-# tests 32 | pass 32 | fail 0 | cancelled 0 | skipped 0 | duration_ms 34947.7185
+node --disable-warning=ExperimentalWarning --test --test-concurrency=1 test/*.test.mjs test/acceptance/*.test.mjs
+# tests 226 | pass 224 | fail 0 | cancelled 0 | skipped 2 | duration_ms 169670.0556 | exit 0
 
-npm run test:desktop
-# 7/7 PASS（GatewayClient 协议/请求测试）
+dotnet run --project desktop/WorkBuddyNext.Desktop.Tests/WorkBuddyNext.Desktop.Tests.csproj -c Release --no-restore
+# All 27 desktop gateway client tests passed. | exit 0
+
+dotnet build desktop/WorkBuddyNext.Desktop.csproj -c Release --no-restore --nologo --verbosity minimal
+# 0 Warning(s), 0 Error(s) | exit 0
 
 npm run audit:legacy
-# ok=true；exactLegacyMatches=0；similarMatchesAbove055=0；legacyMarkersInCode=0
+# ok=true；packageLicenseApache2/zeroNpmDependencies/noSymlinksInProject/gitRootHasNoParent=true；
+# exactLegacyMatches=0；similarMatchesAbove055=0；legacyMarkersInCode=0
 
 npm run licenses
 # ok=true；npmPackages=0；nugetPackages=0
-
-npm run benchmark
-# 200 次 createTask：p50=3.7262ms，p95=5.8221ms，p99=16.7555ms（详见 PERFORMANCE.md，以 docs/reports/benchmark-200.json 为准）
 ```
 
-原始 Node 测试输出保存在 `docs/reports/npm-test.txt`；审计/许可证/基准 JSON 见 `docs/reports/`。桌面测试为 `dotnet run --project desktop/WorkBuddyNext.Desktop.Tests/WorkBuddyNext.Desktop.Tests.csproj -c Release`，输出见 `docs/reports/desktop-test.txt`。
+- Node 原始输出：[docs/reports/npm-test-full.txt](reports/npm-test-full.txt)
+- 桌面测试原始输出：[docs/reports/desktop-test.txt](reports/desktop-test.txt)
+- 桌面构建输出：[docs/reports/desktop-build.txt](reports/desktop-build.txt)
+- 来源/许可审计：[docs/reports/provenance-audit.md](reports/provenance-audit.md)、[docs/reports/provenance-audit.json](reports/provenance-audit.json)、[docs/reports/third-party-licenses.md](reports/third-party-licenses.md)
+- 两项跳过的原因：V15 需要真实第二台物理 Windows 主机证据（未提供 `WBX_SECOND_MACHINE_EVIDENCE`）；Skill manifest 的只读文件 `unlink` 失败回滚分支因本机环境允许删除只读文件而未触发。跳过原因不是测试通过。
 
-## 3. Node.js 测试覆盖（32 项，均通过）
+> 测试使用真实 HTTP 服务器、SSE、SQLite、子进程、stdio JSON-RPC、Chromium 浏览器冒烟和 .NET 客户端协议层；外部 WorkBuddy/DSH 服务及供应商计费接口使用本地协议替身或不执行。一次真实 Codex CLI 闭环见第 5 节。
 
-| 文件 | 覆盖内容 |
-| --- | --- |
-| `test/core.test.mjs` | 工作空间路径/符号链接/穿越拒绝；快照差异与作用域；额度聚合未知值不变零；SHA-256 与错误信封；停止证据校验；Windows `.cmd/.bat` 参数转义；scope/contract 规范化与完整性；检查环境变量过滤 |
-| `test/executor-process.test.mjs` | 真实子进程执行、快照与作用域验证、越界写失败、非零退出与 stderr、取消杀进程及停止证据 |
-| `test/bridge.test.mjs` | 真实本地 HTTP Bridge 执行任务、额度、协议错误映射 |
-| `test/checks.test.mjs` | 命令检查成功、cwd `.`、输出捕获；超时终止并返回 `checker_error` |
-| `test/http.test.mjs` | 鉴权（401/200）、静态工作台、任务 HTTP 生命周期；SSE `hello` 与任务事件 |
-| `test/mcp.test.mjs` | stdio JSON-RPC initialize/tools/list/health；工具模型/未知额度/显式模型创建任务 |
-| `test/recovery.test.mjs` | 运行时重启后状态保留、中断运行任务标记 `unknown`、恢复后拒绝/允许行为 |
-| `test/scheduler.test.mjs` | operationId 幂等/载荷冲突；maxConcurrent 约束、队列不消耗 attempt；取消排队任务；waitUntilIdle |
-| `test/task-lifecycle.test.mjs` | 成功检查-审查-验收；检查失败阻塞验收与返工新 attempt；失败终态/attempt 预算；人工非独立审查不能验收；waiting_input 恢复/取消；queued/running 取消确认；deadline 过期与槽位释放 |
+## 3. Node.js 测试覆盖
 
-> 测试使用真实 HTTP 服务器、SSE、SQLite、子进程和 stdio JSON-RPC，不使用“mock 返回成功”替代核心路径。Bridge 测试使用测试内本地 HTTP 服务模拟 Bridge 协议（适配器测试），并不等于真实 WorkBuddy/Codex 服务联调。
-
-## 4. 桌面端测试（7 项，均通过）
-
-`desktop/WorkBuddyNext.Desktop.Tests/Program.cs` 使用自定义 `HttpMessageHandler` 捕获请求并断言：
-
-1. `HealthUsesBearer` — `/health`、Bearer 头与响应字段；
-2. `ListTasksBuildsQuery` — `/workbench/v1/tasks?limit=...`；
-3. `CreateTaskSendsExplicitSelection` — POST `/tasks` 带显式执行器/模型选择；
-4. `ConfirmStopSendsEvidence` — POST `/confirm-stop` 带 `stopEvidence.confirmed=true`；
-5. `ActionsSendRevisionAndAttempt` — cancel/rework/accept 携带 `expectedRevision`、`expectedAttemptId`、`operationId`；
-6. `ErrorResponseMapsToGatewayException` — 错误信封映射为 `GatewayException`；
-7. `InvalidUrlIsRejected` — 非 http(s) URL 被拒绝。
-
-限制：验证的是客户端协议层，不包含 WinForms 界面控件交互或真实 Gateway 的桌面 E2E；需在交互式桌面手动验收。
-
-## 5. 测试用例覆盖矩阵（需求 → 测试）
-
-| 需求 | 测试证据 | 置信度/注记 |
+| 测试范围 | 文件 | 覆盖内容 |
 | --- | --- | --- |
-| 状态机/队列/并发 | `scheduler.test.mjs`、`task-lifecycle.test.mjs` | 已验证核心路径；无压力长稳测试 |
-| MCP gateway | `mcp.test.mjs` | 已验证 initialize/list/call；无所有工具逐项测试 |
-| HTTP API/SSE | `http.test.mjs` | 已验证鉴权/创建/SSE；无浏览器 UI E2E |
-| 进程取消/停止证据 | `executor-process.test.mjs`、`core.test.mjs`、`task-lifecycle.test.mjs` | Windows 实测通过 |
-| 工作空间保护 | `core.test.mjs`、`executor-process.test.mjs` | 路径/符号链接/越界写已验证；不构成 OS 级隔离证明 |
-| 审查/验收/返工 | `task-lifecycle.test.mjs` | 通过 |
-| 命令检查超时/环境 | `checks.test.mjs`、`core.test.mjs` | 通过 |
-| 重启恢复 | `recovery.test.mjs` | 单进程重启模拟通过；无断电/磁盘故障测试 |
-| 桌面客户端 | `docs/reports/desktop-test.txt` | 协议层通过；UI 未自动化 |
-| 来源/许可审计 | `docs/reports/provenance-audit.json`、`third-party-licenses.json` | 脚本结果；哈希相似度为辅助证据，非法律意见 |
+| 契约、配置、工作空间 | `test/core.test.mjs`、`test/adapter-config.test.mjs` | 路径/符号链接/穿越拒绝、快照差异、scope/contract、停止证据校验、Windows 批处理转义、显式模型/额度策略、原生适配器配置 |
+| 生命周期与调度 | `test/task-lifecycle.test.mjs`、`test/scheduler.test.mjs`、`test/reliability-hardening.test.mjs` | 幂等、队列/槽位、取消握手、waiting_input/waiting_stop/unknown、deadline 保留容量、身份绑定停止证据、失败恢复、过期与重试预算、artifact 预算、Workspace 排除目录 |
+| 执行器与桥接 | `test/executor-process.test.mjs`、`test/bridge.test.mjs`、`test/adapter-native.test.mjs` | 真实子进程、HTTP bridge 取消/超时、原生适配器缺配置失败关闭、取消证据与进程退出后确认 |
+| 检查与独立审查 | `test/checks.test.mjs`、`test/reviewer-core.test.mjs`、`test/semantic-review-service.test.mjs` | 检查超时/输出/环境、检查器错误归属、独立 reviewer 身份/证据/哈希校验、失败关闭与不可变审查；命令检查不再充当独立验收 |
+| 恢复与安全边界 | `test/recovery.test.mjs`、`test/recovery-operations.test.mjs`、`test/recovery-http.test.mjs`、`test/http.test.mjs`、`test/http-readonly.test.mjs` | 重启恢复、操作级恢复 API/HTTP/CLI、unknown 不伪造关闭、Host/Origin 防护、Bearer/SSE、只读 405 与本地会话签发边界 |
+| 旧系统兼容 | `test/compat-http.test.mjs`、`test/compat-bindings.test.mjs`、`test/compat-client.test.mjs`、`test/legacy-mcp.test.mjs`、`test/mcp.test.mjs` | `/v1` 兼容路由/SSE/幂等、旧客户端、旧 MCP 工具映射、现代 MCP 工具；不支持的原生宿主工具显式失败 |
+| 计划、资源与用量 | `test/plans.test.mjs`、`test/plans-routing.test.mjs`、`test/resources-service.test.mjs`、`test/resources-monitor.test.mjs`、`test/usage-attribution.test.mjs` | 计划 revision/确认/幂等/依赖、manual/recommended/automatic 路由、观测采集/TTL/脱敏、任务级用量、未知保持 null、币种隔离、准入引用与对账输入 |
+| 报告认证 | `test/report-auth.test.mjs`、`test/report-auth-integration.test.mjs` | HMAC 报告信封、digest/时间/nonce/重放/task-attempt 绑定、严格模式缺失或篡改失败关闭、secret 不进入公共配置 |
+| 安装与发布 | `test/installer-*.test.mjs`、`test/installer-skills.test.mjs` | 配置/数据/MCP/服务/发布 staging、幂等与冲突保护、技能 manifest 哈希、安装/卸载/恢复/回滚、symlink/穿越拒绝 |
+| Web 工作台 | `test/web-ui.test.mjs`、`test/web-readonly.test.mjs` | 静态资产、真实浏览器启动/注入防护/显式模型选择、只读 banner/禁用写控件/深链；静态只读断言不替代人工 UI 验收 |
 
-## 6. 本轮发现并修复的真实缺陷
+## 4. 验收场景与桌面协议测试
 
-以下缺陷均在测试/冒烟期间实际暴露并修复；记录用于工程透明，不保证列出全部过程细节。
+- V01–V14：`test/acceptance/*.test.mjs` 在本地/可注入环境中通过，涵盖正常闭环、等待输入、未确认停止、unknown 容量、deadline/恢复、幂等与实例锁、作用域、输入变化、检查器错误、尝试耗尽、旧证据、重复指标、V13 安装生命周期 D/S 和 Windows 中文空格路径/真实子进程取消。
+- V13：`test/acceptance/v13-install-lifecycle.test.mjs` 的 8 项 D/S 本地证据通过；真实 Windows 服务、真实重启、管理员环境与两台物理机版本切换（R 级）仍为 BLOCKED。
+- V15：真实第二台物理 Windows 机器证据测试显式跳过；本地/CI 标记被测试判定为不合格证据。
+- 桌面端：27 项 `GatewayClient` 协议/客户端行为测试通过；Release 构建 0 警告 0 错误。没有 WinForms 控件级 UI 自动化、人工视觉验收、签名安装包或真实 WorkBuddy 桌面进程接入。
 
-1. **配置 token 合并错误**：`src/config.mjs` 中 `token` 被错误地从默认值而非合并后对象读取，显式 `auth.token`/文件 token 可能被覆盖。已修正合并顺序。
-2. **数据迁移与状态恢复**：新增 `pending_status/pending_error_json` 迁移，区分“已收到报告但停止未确认”与普通运行状态，修复重启恢复误判。
-3. **状态机操作与审查绑定**：修复创建任务/accept 的幂等与审查校验（`assertPlainObject` 导入、`checks` 与 `checkDefinitions` 字段），并加入独立/最新 review 约束。
-4. **CLI 等待过早返回**：`src/util.mjs` 的 sleep 定时器 `unref` 导致 `wbx task create --wait` 进程提前退出；移除 `unref` 并修正 CLI 等待条件，6 秒级任务可等至完成。
-5. **CLI 等待与停止确认动作**：为 `waiting_stop` 补充 `allowedActions` 与 `confirm_stop` 规则，避免 UI/CLI 无法确认停止；补充 MCP `wbx_confirm_stop` 工具与测试。
-6. **桌面/前端与工具链**：构建输出目录重名冲突通过分离项目目录与 `.gitignore` 清理；`app.js`/`styles.css` 等静态资源补充；桌面 csproj 路径修正。
-7. **恢复分支 `allowedActions` 缺 `confirm_stop`**：`recoverInterrupted({all:true})` 恢复的 `waiting_stop` 任务最初不显示确认停止操作；已修复并新增生命周期回归测试。
-8. **来源审计脚本根提交判定错误**：空父列表被误记为 `null` 并使 `gitRootHasNoParent=false`；已修复为显式布尔值，并把 `ok` 改为覆盖全部审计检查项，重跑后通过。
+## 5. 真实宿主闭环与性能
+
+- **真实 Codex CLI**：本机 Codex CLI 0.179.0（ChatGPT 登录）通过 `scripts/e2e/real-codex-smoke.mjs` 执行写文件任务，Codex 创建 `answer.txt`；任务经命令检查、确定性独立文件 reviewer (`scripts/e2e/verify-codex-smoke.mjs`) 审查通过并 accepted。停止证据为 `process_exit`、exitCode 0。证据见 [docs/reports/real-codex-e2e.txt](reports/real-codex-e2e.txt)。该 reviewer 是哈希/内容校验脚本，不是 LLM 语义审查；不宣称模型质量、全部模型、会话复用或 WorkBuddy/DSH 宿主已验证。
+- **性能微基准**：先前记录 200 条本地任务创建 p95 5.82 ms（见 [PERFORMANCE.md](PERFORMANCE.md)、`docs/reports/benchmark-200.json`）。该结果只描述本地创建吞吐，不覆盖真实执行器、HTTP 并发或本轮新增模块。
+
+## 6. 安全审计与残余风险
+
+- 独立安全审计与复审文档保留在 [docs/audit/INDEPENDENT_SECURITY_AUDIT.md](audit/INDEPENDENT_SECURITY_AUDIT.md)、[docs/audit/SECURITY_REAUDIT.md](audit/SECURITY_REAUDIT.md)；最终冻结快照的独立复核见 [docs/audit/FINAL_SECURITY_VERIFICATION.md](audit/FINAL_SECURITY_VERIFICATION.md)。**最终结论为 NO-GO**：C-01/C-02/H-01/H-02 已关闭，H-03 仍为 Medium（CLI `--independent` 是本地操作者声明）；H-04 仍为 High（窄 scope + 预存 `.git` 的 hook 改写可漏检，无 OS 隔离）；H-05 仍为 High（5000 artifact 触发 4900 条拒绝事件、bridge `response.text()` 无上限、Windows TOCTOU）；M-01～M-05 未修，M-06 已关闭。总计已关闭 5 项，未关闭 8 项。
+- 已落地的关键缓解包括：停止证据绑定 task/attempt 身份、Host/Origin 白名单与 loopback 会话限制、deadline 无证据保留容量、独立审查只能由受信 reviewer 管线或本地 CLI 显式断言、工作空间排除目录与产物字节边界、report HMAC 认证与只读模式。
+- 残余风险必须按审计报告读取，不能把本地自动测试通过当作无高危问题：OS 级工作区隔离、父目录 symlink TOCTOU、产物事件数量上界、真实外部宿主/计费认证与多租户边界等均不在自动测试的证明范围。当前分支可继续开发/评审，但不具备安全放行条件。
 
 ## 7. 未验证/风险项
 
-- 真实 WorkBuddy（macOS）、Codex、DSH CLI 的端到端联调：本机/本环境缺少对应服务与凭据，未执行；仅测试了进程适配器与本地演示/Bridge 协议。
-- 原生 WorkBuddy 队列/LaunchAgent/DeepSeek 插件：未实现，因此无测试。
-- 两个 Gateway 进程争抢同一数据目录：实例锁代码存在；没有专项双进程端到端测试。
-- 安全：未做 fuzzing、依赖漏洞扫描（零 npm 依赖，但 .NET 运行时/系统库不在扫描范围）、TLS/反向代理部署测试；默认仅回环 HTTP。
-- 浏览器 UI 与 WinForms UI 视觉/交互：未做 Playwright/WinAppDriver 自动化；仅服务端接口和客户端协议测试。
-- 来源/相似度脚本对未监听的第三方代码、生成式模型输出相似性不做司法级判定。
+- 真实 WorkBuddy（Windows/macOS 原生桌面队列）、DSH 宿主会话/插件 RPC、真实外部 LLM 语义审查服务、真实供应商额度/计费端点：未验证。
+- 第二台物理 Windows 机器、真实系统服务安装/重启、管理员权限、签名分发与反向代理/离线部署：未验证。
+- 两个 Gateway 进程争抢同一数据目录、断电/磁盘故障、长期压力与多租户隔离：未验证；SQLite WAL 与单实例锁仍是部署边界。
+- 浏览器只读模式有自动化冒烟与静态断言，但 WinForms/Web 人工视觉与可访问性验收未完成。
+- 来源/相似度脚本是工程辅助证据，不构成法律意见或正式洁净室认证。

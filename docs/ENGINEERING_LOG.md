@@ -50,7 +50,7 @@
 
 - `npm test`：32 项全部通过（`docs/reports/npm-test.txt`），耗时约 34.9 秒。
 - 桌面客户端 `dotnet build desktop/WorkBuddyNext.Desktop.csproj -c Release`：0 警告、0 错误（2026-12-22 最终复核）。
-- 桌面协议测试：7 项全部通过（`docs/reports/desktop-test.txt`），命令为 `npm run test:desktop`。
+- 桌面协议测试：27 项全部通过（`docs/reports/desktop-test.txt`），命令为 `npm run test:desktop`。
 - 性能微基准（`node scripts/benchmark.mjs 200`）：脚本自动把原始 JSON 写入 `docs/reports/benchmark-200.json`；最终记录（`2026-12-22T05:24:45.381Z`）为 createTask p50 3.7262 ms、p95 5.8221 ms、p99 16.7555 ms、mean 4.1310 ms；`listTasks` 85.6277 ms（210 条）。该指标仅代表本地 SQLite 持久化微基准，不代表模型调用或高并发端到端性能。
 - 来源审计：精确哈希 0、5-gram 相似度候选 0、旧标识串 0、npm 依赖 0、NuGet 包 0。
 - 首次审计时项目尚未初始化 Git，`gitRootHasNoParent=false`；定位并修复上述脚本问题后，在根提交存在时重跑为 true。见 `docs/reports/provenance-audit.*`。
@@ -61,7 +61,7 @@
 - 在项目根（`workbuddy-executor-next` 的独立目录）执行 `git init -b main`；确认 `tmp-*`、构建产物、数据库等已被 `.gitignore` 排除。
 - 创建根提交 `e0b180b6fe37a087a079fbbb991be7760e59c319`：`feat: 独立重建 workbuddy-executor-next 0.1.0 基线`，共 68 个文件、11654 行新增。
 - 在文档与审计脚本修复完成后创建复核提交 `3a3f2f18fbfca13af2cfa29b3927ddec327d760b`：`docs(evidence): 完善毕业设计材料与可复现审计报告`。
-- 未配置 remote、未推送、未发布。
+- 当时未配置 remote、未推送、未发布。后续状态见阶段 9：GitHub `origin` 已配置，`feature/full-functional-parity` 分支开发进行中；没有已合并或正式发布版本的证据。
 
 ### 阶段 7：文档与毕业设计材料
 
@@ -73,18 +73,33 @@
 
 - 修复来源审计脚本统计与展示问题后重跑：`npm run audit:legacy` 返回 `ok: true`，8 项检查均通过（`packageLicenseApache2`、`zeroNpmDependencies`、`noSymlinksInProject`、`gitRootHasNoParent`、`noRemoteConfigured` 为 true；精确匹配、相似候选、旧标识均为 0）。审计报告在复核提交后生成，记录项目文件 72 个、源码类文件 45 个、Git 提交 2 个，结果以 `docs/reports/provenance-audit.json` 为准；生成时尚未包含其后的报告快照提交，属正常时点差异。
 - `npm run licenses` 返回 `ok: true`，npm 包 0、NuGet 包 0（`docs/reports/third-party-licenses.*`）。
-- `npm test`：32/32 通过，原始输出保存于 `docs/reports/npm-test.txt`（本次 `duration_ms 34947.7185`，机器负载会影响耗时）；`npm run test:desktop`：7/7 通过（`docs/reports/desktop-test.txt`）；`dotnet build desktop/WorkBuddyNext.Desktop.csproj -c Release`：0 警告、0 错误。
+- `npm test`：32/32 通过，原始输出保存于 `docs/reports/npm-test.txt`（本次 `duration_ms 34947.7185`，机器负载会影响耗时）；`npm run test:desktop`：7/7 通过（`docs/reports/desktop-test.txt`，当时快照；该报告现已刷新为 27 项）；`dotnet build desktop/WorkBuddyNext.Desktop.csproj -c Release`：0 警告、0 错误。
 - 修正 `scripts/benchmark.mjs` 自动写入 JSON 报告后重跑：200 次本地创建 p50 3.7262 ms、p95 5.8221 ms、p99 16.7555 ms、mean 4.1310 ms；`listTasks` 85.6277 ms（210 条），见 `docs/reports/benchmark-200.json`。
 - 文档清理本机绝对路径；文档相对链接检查 36 条无失效；测试报告与工程日志只引用实际保存的证据。
 - 交付状态：源码、自动化测试、桌面客户端与协议测试、文档/毕设材料、审计脚本、真实 Git 提交均已就绪；未验证/未实现事项保留在功能对照表、项目报告与本文末尾。最终报告快照将包含本轮报告刷新结果；审计快照对应的代码/文档复核基线为 `3a3f2f18fbfca13af2cfa29b3927ddec327d760b`。
 
+### 阶段 9：全功能对齐分支的功能扩展（`feature/full-functional-parity`）
+
+- 代码新增模块：`src/compat/`（旧 `/v1` Agent Hub 路由兼容、schema/profile 映射、旧 MCP 工具、旧 JS 客户端封装）、`src/plans/`（协作计划的创建、预览、确认、启动、推进与取消）、`src/resources/`（额度/信用/容量/快照/错误观测与采集）、`src/core/reviewer.mjs` 与 `semantic-review-service.mjs`（独立语义审查器及审查服务）。
+- 执行器新增原生协议适配：`src/executors/codex.mjs`、`workbuddy.mjs`、`dsh.mjs`（共用 `native-common.mjs`）。要求显式执行身份与必要会话/计划绑定，不从默认或最新会话回退；停止证据按执行器类型校验。
+- 新增 HTTP 面：任务 `POST /workbench/v1/tasks/{id}/semantic-review`，协作计划 `/workbench/v1/collaboration/plans`（或 `/v1` 前缀），资源读取/采集 `/workbench/v1/resources/{quotas,credits,capacity,snapshots,stats,errors,collect}`；旧 `/v1` Agent Hub 路由由兼容层优先接管。
+- MCP 工具扩展到 26 个 `wbx_*`，并保留旧 `agent_hub_*`/`workbuddy_*` MCP 工具兼容面（部分原生宿主动作明确返回不支持）；CLI 增加语义审查、协作计划和资源观测/采集子命令。
+- 运行时数据库文件为 `tasks.sqlite`（取代早期文档中的 `wbx.sqlite` 说法）。核心 schema 仍为 v1→v2，兼容/协作计划/资源表由模块 `ensureSchema` 创建。
+- 桌面端 `MainForm.cs` 改为 2 秒定时器自动刷新（不是 SSE）；支持状态过滤与搜索、Review/Checks/Events 页签、恢复、提交人工审查、验收与导出；语义审查、协作计划和资源面板仍主要经由 Web/REST/CLI/MCP 使用。
+- 收尾阶段新增：`src/recovery/` 操作级恢复 API（HTTP/CLI、乐观版本、幂等与审计、不伪造未知任务关闭）、HTTP/Web 只读模式（写请求 `405 READ_ONLY_MODE`、禁用调度与写控件、深链）、协作计划 manual/recommended/automatic 路由（一次性确认与策略失败关闭）、任务级用量归因与配额准入引用（未知保持 null、不混币种）、独立报告 HMAC 信封认证（`src/core/report-auth.mjs`，严格模式失败关闭）、`scripts/skills/` 安全安装/备份/恢复/卸载工具、V13 安装生命周期本地验收、报告认证/只读/恢复/用量/Skill 测试。
+- 自动化验证：最终冻结报告 `docs/reports/npm-test-full.txt` 记录 Node 测试 **226 项：224 pass、2 skip、0 fail**（约 169.7 秒；跳过项为真实第二台物理 Windows 主机证据 V15，以及因本机允许删除只读文件而未触发的 Skill 回滚条件分支）；`npm run test:desktop` 为 27/27 通过，Release 构建 0 警告、0 错误（`docs/reports/desktop-test.txt`、`docs/reports/desktop-build.txt`）。`package.json` 的 `test`/`test:unit`/`test:acceptance`/`test:all`/`test:desktop` 与审计、许可、基准、桌面构建脚本均已对齐本轮文档。
+- 最终安全验证：独立复核 [docs/audit/FINAL_SECURITY_VERIFICATION.md](audit/FINAL_SECURITY_VERIFICATION.md) 结论 **NO-GO**；C-01/C-02/H-01/H-02 与 M-06 关闭，H-03 残余 Medium，H-04/H-05 残余 High，M-01..M-05 未修复。不能把 226 项自动测试全绿当作安全放行。
+- 真实宿主证据：本机已用真实 Codex CLI 0.179.0 完成一次写文件任务的 runtime 闭环（进程退出证据 → 命令检查 → 确定性独立文件审查 → accepted），记录在 `docs/reports/real-codex-e2e.txt`。该 reviewer 是确定性脚本，不是 LLM 语义模型；WorkBuddy/DSH、真实计费与多机证据仍未验证。
+- 版本库状态：GitHub `origin`（`https://github.com/shenmiqinvzi/workbuddy-executor-next.git`）已配置，当前分支 `feature/full-functional-parity` 的开发进行中；尚无“完整旧平台对等”或已发布版本的结论。来源审计的 `noRemoteConfigured` 因存在远程而会是 false，不能把旧日志中的审计全绿当作当前结论。
+- 明确边界（real-environment BLOCKED）：真实 WorkBuddy/DSH 宿主、真实外部 LLM 语义审查、真实计费/远端配额、第二台机器、干净机服务安装与全部旧系统行为等价未验证；旧 Agent Hub HTTP/MCP/JS 客户端只做有限兼容，不代表全量语义对等；真实系统服务安装、桌面交互 UI 人工验收、多机部署与故障恢复仍属未验证项。
+
 ## 当前未解决与后续事项
 
-1. 与真实 WorkBuddy/Codex/DSH 服务联调尚未完成；当前仅提供可配置命令与 HTTP Bridge 适配及相关协议层测试。
-2. 历史平台特性（原生桌面队列/LaunchAgent/DeepSeek 插件/旧 Agent Hub 全量兼容）未实现；见 `docs/FEATURE_MATRIX.md`。
-3. 认证仅为本机 token/本地会话，尚无 HTTPS、用户体系、RBAC、速率限制与多租户隔离。
-4. 缺少任务删除/归档/自动清理和多实例支持；SQLite WAL 与单实例锁是当前部署边界。
-5. 自动审查只有命令检查生成的系统审查；LLM 语义审查及策略触发未实现。
-6. 桌面端仅协议层自动化测试；未做 UI 自动化、签名安装包与跨平台验证。
-7. 来源审计为工程辅助证据，不构成法律意见或严格洁净室认证；发布前需独立复核。
-8. 当前没有远程仓库或正式发布版本；任何对外发布需负责人明确批准。
+1. 真实 WorkBuddy/DSH 宿主联调尚未完成；真实 Codex 已在本机完成一次写文件任务的确定性闭环（`docs/reports/real-codex-e2e.txt`），但不覆盖全部模型、会话复用或 LLM 审查质量。原生适配器与审查命令的本地协议测试不等于真实宿主全量联调。
+2. 旧 Agent Hub 路由、旧 MCP 工具与 JS 客户端为有限兼容，不能写成完整旧平台对等；旧 WorkBuddy 桌面队列/LaunchAgent/DeepSeek 插件等仍未实现或未验证。
+3. 由自动策略触发语义审查尚未实现；当前语义审查是可显式调用的独立审查，自动策略仅支持现有 `per_task_confirmed` 语义。
+4. 认证仍以本机 token/本地会话为主，尚无 HTTPS、多用户 RBAC、速率限制与多租户隔离；保护工作区不是 OS 沙箱。
+5. 缺少任务删除/归档/自动清理、跨机多实例支持；SQLite WAL 与单实例锁仍是部署边界，备份/恢复主要依赖显式脚本。
+6. 桌面端仅做协议层自动化测试；未做 WinForms 控件级 UI 自动化、签名安装包或跨平台验证。测试报告 `docs/reports/desktop-test.txt` 仅说明 27 项客户端测试通过。
+7. 来源审计为工程辅助证据，不构成法律意见或严格洁净室认证；当前存在 GitHub `origin`，发布前仍需独立复核与负责人批准。
+8. 真实第二台物理 Windows 主机的 V15 验收证据缺失；另一项跳过是本机允许删除只读文件导致 Skill 卸载回滚分支未触发。全量 Node 测试结果以 `docs/reports/npm-test-full.txt` 为准。
