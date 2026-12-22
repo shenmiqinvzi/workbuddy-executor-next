@@ -1,0 +1,12 @@
+
+> workbuddy-executor-next@0.1.0 test:desktop
+> dotnet run --project desktop/WorkBuddyNext.Desktop.Tests/WorkBuddyNext.Desktop.Tests.csproj -c Release
+
+PASS HealthUsesBearer
+PASS ListTasksBuildsQuery
+PASS CreateTaskSendsExplicitSelection
+PASS ConfirmStopSendsEvidence
+PASS ActionsSendRevisionAndAttempt
+PASS ErrorResponseMapsToGatewayException
+PASS InvalidUrlIsRejected
+All desktop gateway client tests passed.

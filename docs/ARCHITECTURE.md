@@ -192,8 +192,8 @@ src/db/database.mjs
 src/executors/{index,base,local,process,http-bridge}.mjs
 src/gateway/{http-server,mcp}.mjs
 src/web/{index.html,styles.css,app.js,favicon.svg}
-desktop/WorkBuddyExecutorNext.Desktop/        WinForms 客户端
-desktop/WorkBuddyExecutorNext.Desktop.Tests/  xUnit 测试
+desktop/WorkBuddyNext.Desktop.csproj              WinForms 客户端项目
+desktop/WorkBuddyNext.Desktop.Tests/              控制台协议测试项目
 test/*.test.mjs                               Node 测试（32 项）
 docs/*                                        设计、测试、报告
 scripts/*                                     审计、许可证清单、微基准

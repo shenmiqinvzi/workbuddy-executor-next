@@ -1,9 +1,9 @@
 {
-  "generatedAt": "2026-12-22T05:02:49.223Z",
+  "generatedAt": "2026-12-22T05:21:28.990Z",
   "scope": "engineering provenance evidence; not a legal opinion or a clean-room certification",
-  "root": "E:\\javaproject\\workbuddy-executor-next",
+  "root": ".",
   "legacy": {
-    "dir": "E:\\javaproject\\workbuddy-executor-publish",
+    "dir": "../workbuddy-executor-publish",
     "files": [
       ".github/PULL_REQUEST_TEMPLATE.md",
       ".gitignore",
@@ -228,13 +228,23 @@
       "gateway/node_modules"
     ]
   },
-  "projectFileCount": 49,
-  "projectSourceFileCount": 44,
+  "projectFileCount": 73,
+  "projectSourceFileCount": 45,
   "exactMatches": [],
   "similarMatches": [],
   "markerHits": [],
   "git": {
-    "available": false
+    "available": true,
+    "commitCount": 1,
+    "commits": [
+      {
+        "hash": "e0b180b6fe37a087a079fbbb991be7760e59c319",
+        "date": "2026-12-22T13:15:41+08:00",
+        "subject": "feat: 独立重建 workbuddy-executor-next 0.1.0 基线"
+      }
+    ],
+    "rootHasParent": false,
+    "remotes": ""
   },
   "checks": {
     "packageLicenseApache2": true,
@@ -243,8 +253,8 @@
     "exactLegacyMatches": 0,
     "similarMatchesAbove055": 0,
     "legacyMarkersInCode": 0,
-    "gitRootHasNoParent": false,
-    "noRemoteConfigured": false
+    "gitRootHasNoParent": true,
+    "noRemoteConfigured": true
   },
   "packageLicense": "Apache-2.0",
   "caveat": "Hash/similarity checks are auxiliary. This session inspected legacy documentation and directory/file names for behavior and feature comparison; it cannot be presented as a formally isolated clean-room team. No legacy source was copied into this repository by the implementation steps."

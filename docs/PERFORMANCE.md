@@ -6,16 +6,16 @@
 
 | 指标 | 实测值 |
 |---|---:|
-| createTask 最小 | 2.3116 ms |
-| createTask 中位数（p50） | 3.3983 ms |
-| p95 | 6.8132 ms |
-| p99 | 18.4926 ms |
-| 最大 | 28.4230 ms |
-| 平均 | 4.0663 ms |
-| `listTasks({limit:500})`（210 条任务） | 81.7397 ms |
+| createTask 最小 | 2.2740 ms |
+| createTask 中位数（p50） | 3.7262 ms |
+| p95 | 5.8221 ms |
+| p99 | 16.7555 ms |
+| 最大 | 27.2394 ms |
+| 平均 | 4.1310 ms |
+| `listTasks({limit:500})`（210 条任务） | 85.6277 ms |
 | 列表返回/任务总数 | 210 / 210 |
 
-原始记录：`docs/reports/benchmark-200.json`（生成时间 `2026-12-22T05:03:27.501Z`）。
+原始记录：`docs/reports/benchmark-200.json`（生成时间 `2026-12-22T05:24:45.381Z`）。
 
 解释：这是本地任务持久化/幂等写入的微基准，不是端到端执行器、模型推理或 Web UI 性能评测。数据只代表一次短时运行，未做多轮置信区间、并发写入、低配机型或大规模任务评测。
 
@@ -41,11 +41,11 @@
 复现命令：
 
 ```powershell
-cd E:\javaproject\workbuddy-executor-next
+cd path\to\workbuddy-executor-next
 node scripts/benchmark.mjs 200
 ```
 
-脚本支持参数 10..5000；把输出 JSON 保存到 `docs/reports/benchmark-200.json` 即为本次记录。重新运行得到的数值会随机器负载/文件系统/杀软扫描变化。
+脚本支持参数 10..5000，并自动把结果写入 `docs/reports/benchmark-200.json`（可用第二个参数指定输出路径）。重新运行得到的数值会随机器负载/文件系统/杀软扫描变化。
 
 ## 4. 指标定义与限制
 

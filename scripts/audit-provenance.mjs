@@ -98,12 +98,14 @@ const sourceManifest = manifest.filter((item) => inSourceScope(item.path));
 
 const legacyDir = arg('--legacy');
 let legacy = null;
+let legacyAbsolute = null;
 if (legacyDir) {
-  const absoluteLegacy = path.resolve(legacyDir);
-  if (!fs.existsSync(absoluteLegacy)) throw new Error(`Legacy directory does not exist: ${absoluteLegacy}`);
-  const walked = walk(absoluteLegacy, { skipBuild: true });
+  legacyAbsolute = path.resolve(legacyDir);
+  if (!fs.existsSync(legacyAbsolute)) throw new Error(`Legacy directory does not exist: ${legacyDir}`);
+  const walked = walk(legacyAbsolute, { skipBuild: true });
   const legacyItems = walked.files.filter((rel) => isTextLike(rel) || /licen[cs]e|notice|readme/i.test(path.basename(rel)));
-  legacy = { dir: absoluteLegacy, files: legacyItems, symlinks: walked.symlinks };
+  const displayDir = path.relative(ROOT, legacyAbsolute).replaceAll('\\', '/') || '.';
+  legacy = { dir: displayDir, files: legacyItems, symlinks: walked.symlinks };
 }
 
 const exactMatches = [];
@@ -111,7 +113,7 @@ const similarMatches = [];
 if (legacy) {
   const legacyHashes = new Map();
   for (const rel of legacy.files) {
-    const buffer = fs.readFileSync(path.join(legacy.dir, rel));
+    const buffer = fs.readFileSync(path.join(legacyAbsolute, rel));
     const hash = sha256(buffer);
     if (!legacyHashes.has(hash)) legacyHashes.set(hash, []);
     legacyHashes.get(hash).push(rel);
@@ -122,7 +124,7 @@ if (legacy) {
   }
   const legacyCode = legacy.files
     .filter((rel) => /\.(ts|js|mjs|cs|py)$/.test(rel) && !rel.includes('/test/') && !rel.includes('/benchmarks/'))
-    .map((rel) => ({ path: rel, grams: ngrams(normalizeCode(fs.readFileSync(path.join(legacy.dir, rel), 'utf8'))) }));
+    .map((rel) => ({ path: rel, grams: ngrams(normalizeCode(fs.readFileSync(path.join(legacyAbsolute, rel), 'utf8'))) }));
   for (const item of sourceManifest.filter((entry) => /\.(mjs|js|cs)$/.test(entry.path) && !entry.path.startsWith('test/') && !entry.path.startsWith('scripts/'))) {
     const grams = ngrams(normalizeCode(fs.readFileSync(path.join(ROOT, item.path), 'utf8')));
     let best = { path: null, score: 0 };
@@ -150,13 +152,14 @@ try {
       const [hash, date, ...subject] = line.split('\t');
       return { hash, date, subject: subject.join('\t') };
     });
-    let rootParents = null;
+    let rootHasParent = null;
     if (commits[0]) {
-      rootParents = execFileSync('git', ['show', '-s', '--format=%P', commits[0].hash], { cwd: ROOT, encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'] }).trim();
+      const parentList = execFileSync('git', ['show', '-s', '--format=%P', commits[0].hash], { cwd: ROOT, encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'] }).trim();
+      rootHasParent = parentList.split(/\s+/).filter(Boolean).length > 0;
     }
     let remotes = '';
     try { remotes = execFileSync('git', ['remote', '-v'], { cwd: ROOT, encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'] }).trim(); } catch { /* no remote */ }
-    git = { available: true, commitCount: commits.length, commits, rootHasParent: rootParents ? rootParents.length > 0 : null, remotes };
+    git = { available: true, commitCount: commits.length, commits, rootHasParent, remotes };
   }
 } catch { /* git absent or not initialized: report that honestly */ }
 
@@ -176,7 +179,7 @@ const checks = {
 const result = {
   generatedAt: new Date().toISOString(),
   scope: 'engineering provenance evidence; not a legal opinion or a clean-room certification',
-  root: ROOT,
+  root: '.',
   legacy,
   projectFileCount: manifest.length,
   projectSourceFileCount: sourceManifest.length,
@@ -196,8 +199,8 @@ fs.writeFileSync(jsonPath, `${JSON.stringify(result, null, 2)}\n`, 'utf8');
 const md = [];
 md.push('# 代码来源与权属审计（工程证据）', '');
 md.push(`- 生成时间：${result.generatedAt}`);
-md.push(`- 新项目：\`${ROOT}\``);
-md.push(`- 旧项目基线：${legacy ? `\`${legacy.dir}\`` : '未提供（使用 `--legacy <dir>` 可启用哈希/相似度对照）'}`);
+md.push(`- 新项目：仓库根（报告内路径均相对于仓库根）`);
+md.push(`- 旧项目基线：${legacy ? `\`${legacy.dir}\`（相对新仓库根）` : '未提供（使用 `--legacy <dir>` 可启用哈希/相似度对照）'}`);
 md.push(`- 清单文件数：${manifest.length}；源码类文件数：${sourceManifest.length}`);
 md.push(`- 结论口径：**工程辅助证据，不构成法律意见或严格洁净室证明**。`, '');
 md.push('## 自动检查', '');
@@ -234,5 +237,5 @@ md.push('- 若未来引入旧项目文件、测试数据、截图、文档或第
 md.push('- 发布前建议：由独立审查者核对本报告、许可证文件和第三方依赖声明，并保留审计日志。', '');
 fs.writeFileSync(path.join(OUT_DIR, 'provenance-audit.md'), `${md.join('\n')}\n`, 'utf8');
 
-console.log(JSON.stringify({ ok: checks.exactLegacyMatches === 0 && checks.legacyMarkersInCode === 0, checks, outputs: [jsonPath, path.join(OUT_DIR, 'provenance-audit.md')] }, null, 2));
+console.log(JSON.stringify({ ok: Object.values(checks).every((value) => value === true || value === 0), checks, outputs: [jsonPath, path.join(OUT_DIR, 'provenance-audit.md')] }, null, 2));
 if (checks.packageLicenseApache2 !== true || checks.legacyMarkersInCode !== 0) process.exitCode = 2;

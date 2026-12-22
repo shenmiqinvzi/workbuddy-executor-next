@@ -8,14 +8,14 @@
 - Node.js：v24.19.0
 - .NET SDK：10.0.401
 - Git：2.54.0.windows.1（见工程记录）
-- 项目路径：`E:\javaproject\workbuddy-executor-next`
+- 项目位置：当前仓库根（以下路径均相对于仓库根）
 - 数据库：`node:sqlite` 内置 SQLite；测试使用临时目录/内存数据库
 
 ## 2. 执行命令与结果
 
 ```powershell
 npm test
-# tests 32 | pass 32 | fail 0 | cancelled 0 | skipped 0 | duration_ms 33381.6358
+# tests 32 | pass 32 | fail 0 | cancelled 0 | skipped 0 | duration_ms 34947.7185
 
 npm run test:desktop
 # 7/7 PASS（GatewayClient 协议/请求测试）
@@ -27,7 +27,7 @@ npm run licenses
 # ok=true；npmPackages=0；nugetPackages=0
 
 npm run benchmark
-# 200 次 createTask：p50=3.84ms，p95=7.01ms，p99=18.58ms（详见 PERFORMANCE.md）
+# 200 次 createTask：p50=3.7262ms，p95=5.8221ms，p99=16.7555ms（详见 PERFORMANCE.md，以 docs/reports/benchmark-200.json 为准）
 ```
 
 原始 Node 测试输出保存在 `docs/reports/npm-test.txt`；审计/许可证/基准 JSON 见 `docs/reports/`。桌面测试为 `dotnet run --project desktop/WorkBuddyNext.Desktop.Tests/WorkBuddyNext.Desktop.Tests.csproj -c Release`，输出见 `docs/reports/desktop-test.txt`。
@@ -68,7 +68,7 @@ npm run benchmark
 | --- | --- | --- |
 | 状态机/队列/并发 | `scheduler.test.mjs`、`task-lifecycle.test.mjs` | 已验证核心路径；无压力长稳测试 |
 | MCP gateway | `mcp.test.mjs` | 已验证 initialize/list/call；无所有工具逐项测试 |
-| HTTP API/SSE | `http-api.test.mjs` | 已验证鉴权/创建/SSE；无浏览器 UI E2E |
+| HTTP API/SSE | `http.test.mjs` | 已验证鉴权/创建/SSE；无浏览器 UI E2E |
 | 进程取消/停止证据 | `executor-process.test.mjs`、`core.test.mjs`、`task-lifecycle.test.mjs` | Windows 实测通过 |
 | 工作空间保护 | `core.test.mjs`、`executor-process.test.mjs` | 路径/符号链接/越界写已验证；不构成 OS 级隔离证明 |
 | 审查/验收/返工 | `task-lifecycle.test.mjs` | 通过 |
@@ -85,9 +85,10 @@ npm run benchmark
 2. **数据迁移与状态恢复**：新增 `pending_status/pending_error_json` 迁移，区分“已收到报告但停止未确认”与普通运行状态，修复重启恢复误判。
 3. **状态机操作与审查绑定**：修复创建任务/accept 的幂等与审查校验（`assertPlainObject` 导入、`checks` 与 `checkDefinitions` 字段），并加入独立/最新 review 约束。
 4. **CLI 等待过早返回**：`src/util.mjs` 的 sleep 定时器 `unref` 导致 `wbx task create --wait` 进程提前退出；移除 `unref` 并修正 CLI 等待条件，6 秒级任务可等至完成。
-5. **CLI 视为已存在任务/停止证据验证**：修复 `waiting_stop` 的 `allowedActions` 与 `confirm_stop` 规则，避免 UI 无法确认停止；补充 MCP confirm-stop 工具与测试。
+5. **CLI 等待与停止确认动作**：为 `waiting_stop` 补充 `allowedActions` 与 `confirm_stop` 规则，避免 UI/CLI 无法确认停止；补充 MCP `wbx_confirm_stop` 工具与测试。
 6. **桌面/前端与工具链**：构建输出目录重名冲突通过分离项目目录与 `.gitignore` 清理；`app.js`/`styles.css` 等静态资源补充；桌面 csproj 路径修正。
 7. **恢复分支 `allowedActions` 缺 `confirm_stop`**：`recoverInterrupted({all:true})` 恢复的 `waiting_stop` 任务最初不显示确认停止操作；已修复并新增生命周期回归测试。
+8. **来源审计脚本根提交判定错误**：空父列表被误记为 `null` 并使 `gitRootHasNoParent=false`；已修复为显式布尔值，并把 `ok` 改为覆盖全部审计检查项，重跑后通过。
 
 ## 7. 未验证/风险项
 

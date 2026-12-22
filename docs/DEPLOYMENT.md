@@ -14,10 +14,10 @@ Linux/macOS 理论上可运行 Node Gateway、Web、MCP、CLI 与子进程执行
 
 ## 2. 本地安装与初始化
 
-新项目目录：`E:\javaproject\workbuddy-executor-next`。无需 `npm install`（零 npm 依赖）。
+项目目录：当前仓库根（下例用相对路径表示，按实际检出位置替换）。无需 `npm install`（零 npm 依赖）。
 
 ```powershell
-cd E:\javaproject\workbuddy-executor-next
+cd path\to\workbuddy-executor-next
 node --version        # 应 >= v22.13.0
 npm run init -- --config .\wbx.config.json
 node .\bin\wbx.mjs doctor --config .\wbx.config.json
@@ -38,7 +38,7 @@ node .\bin\wbx.mjs serve --config .\wbx.config.json
 {
   "server": { "host": "127.0.0.1", "port": 18765 },
   "dataDir": "data",
-  "workspaceRoots": ["C:\\work"],
+  "workspaceRoots": ["workspaces"],
   "auth": { "tokenFile": "token" },
   "executors": {
     "local-demo": {
@@ -77,10 +77,10 @@ node .\bin\wbx.mjs serve --config .\wbx.config.json
     "workbuddy-executor-next": {
       "command": "node",
       "args": [
-        "E:\\javaproject\\workbuddy-executor-next\\bin\\wbx.mjs",
+        "<ABSOLUTE_PROJECT_PATH>\\bin\\wbx.mjs",
         "mcp",
         "--config",
-        "E:\\javaproject\\workbuddy-executor-next\\wbx.config.json"
+        "<ABSOLUTE_PROJECT_PATH>\\wbx.config.json"
       ]
     }
   }

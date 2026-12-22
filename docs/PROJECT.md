@@ -6,7 +6,7 @@
 
 - 当前版本：`0.1.0`（未公开发布）
 - 许可证：Apache-2.0（仅覆盖本项目原创内容；见 `LICENSE`、`NOTICE`、`THIRD_PARTY_NOTICES.md`）
-- 主目录：`E:\javaproject\workbuddy-executor-next`
+- 项目结构：当前仓库根（以下路径均相对于仓库根）
 - 技术栈：Node.js ≥22.13（ES Modules、`node:http`、`node:sqlite`、`fetch`、内置 `node:test`）、.NET 10 WinForms、原生 HTML/CSS/JS 工作台
 - 核心原则：零运行时 npm 依赖、显式模型/价格选择、不可确认的在途任务不伪装成功、执行范围与文件变更可核对
 

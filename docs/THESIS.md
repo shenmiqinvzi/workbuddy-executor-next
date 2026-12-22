@@ -10,7 +10,7 @@
 
 ## 2. 摘要（写作底稿）
 
-本课题面向开发辅助与多智能体协作场景，设计并实现一个本地优先的任务网关 `workbuddy-executor-next`。系统把任务契约、显式模型选择、异步调度、持久状态机、命令检查、独立审查与验收拆分为清晰的控制面模块，通过 HTTP/SSE、MCP stdio、命令行、Web 工作台和 Windows 桌面客户端暴露统一任务能力。存储使用 Node.js 内置 SQLite（WAL），运行时无第三方 npm 依赖。实现采用可替换执行器适配层，已提供本地演示、真实子进程与 HTTP Bridge 三类执行器；工作空间保护覆盖路径穿越、符号链接逃逸和执行前后快照；任务取消区分等待停止确认，无法确认时进入 `unknown` 而不假定停止。测试方面，Node 内置测试套件 32 项通过，桌面协议测试 7 项通过，来源审计与许可证清单脚本可重跑。性能微基准显示 200 条任务的本地创建 p95 为 6.81 ms（具体数值与限制见性能评测）。系统仍存在历史平台能力未复现、真实外部执行器未联调等限制，本课题将其明确列为边界而非已完成功能。
+本课题面向开发辅助与多智能体协作场景，设计并实现一个本地优先的任务网关 `workbuddy-executor-next`。系统把任务契约、显式模型选择、异步调度、持久状态机、命令检查、独立审查与验收拆分为清晰的控制面模块，通过 HTTP/SSE、MCP stdio、命令行、Web 工作台和 Windows 桌面客户端暴露统一任务能力。存储使用 Node.js 内置 SQLite（WAL），运行时无第三方 npm 依赖。实现采用可替换执行器适配层，已提供本地演示、真实子进程与 HTTP Bridge 三类执行器；工作空间保护覆盖路径穿越、符号链接逃逸和执行前后快照；任务取消区分等待停止确认，无法确认时进入 `unknown` 而不假定停止。测试方面，Node 内置测试套件 32 项通过，桌面协议测试 7 项通过，来源审计与许可证清单脚本可重跑。性能微基准显示 200 条任务的本地创建 p95 为 5.82 ms（具体数值与限制见性能评测）。系统仍存在历史平台能力未复现、真实外部执行器未联调等限制，本课题将其明确列为边界而非已完成功能。
 
 **关键词**：任务网关；状态机；SQLite；多智能体协作；MCP；工作空间安全；独立审查
 
@@ -274,7 +274,7 @@ stateDiagram-v2
 - **MCP**：`src/gateway/mcp.mjs` 为换行分隔 JSON-RPC 2.0，提供初始化、`tools/list`、`tools/call` 与 15 个 `wbx_*` 工具。
 - **CLI**：`bin/wbx.mjs` + `src/cli.mjs`，覆盖初始化、健康检查、服务启动、模型/额度/统计、任务操作、计划登记和交互确认。
 - **Web**：`src/web/*` 原生 HTML/CSS/JS 工作台，调用 HTTP API、展示任务与 SSE 事件，处理好 HTML 转义。
-- **桌面端**：`desktop/*.cs` WinForms 客户端与 xUnit 协议测试，经 `GatewayClient` 访问同一 HTTP API。详见 [DESKTOP.md](DESKTOP.md)。
+- **桌面端**：`desktop/*.cs` WinForms 客户端与无第三方测试框架的控制台协议测试运行器，经 `GatewayClient` 访问同一 HTTP API。详见 [DESKTOP.md](DESKTOP.md)。
 
 ## 7. 数据库设计
 
@@ -344,7 +344,7 @@ sequenceDiagram
 ## 11. 测试、性能与审计
 
 - Node 测试：32/32 通过；桌面协议测试：7/7 通过；测试覆盖契约/配置、任务生命周期、调度/取消/恢复、子进程执行、检查、桥接、HTTP、MCP、SSE。
-- 性能微基准：200 次本地任务创建 p95 6.81 ms，详见 [PERFORMANCE.md](PERFORMANCE.md)。
+- 性能微基准：200 次本地任务创建 p95 5.75 ms，详见 [PERFORMANCE.md](PERFORMANCE.md)。
 - 来源审计、许可证清单与已知边界见 [PROVENANCE.md](PROVENANCE.md)、[THIRD_PARTY_NOTICES.md](../THIRD_PARTY_NOTICES.md)、[TEST_REPORT.md](TEST_REPORT.md)。
 - 授权边界：旧仓库及上游无明确开源许可证；本项目独立编码、未继承旧 Git 历史。工程审计不能替代法律意见；发布前需人工复核。
 
@@ -358,7 +358,7 @@ sequenceDiagram
 ## 13. 个人贡献与第三方资产
 
 - 项目负责人/开发者：负责需求梳理、架构、独立实现、测试、文档与合规审计；具体提交可结合 Git 历史说明。
-- 第三方运行时：Node.js、Windows WinForms/.NET（Microsoft 许可）、xUnit（桌面测试项目，Apache-2.0）；无第三方 npm 运行时包。详见 `THIRD_PARTY_NOTICES.md` 和 `docs/reports/third-party-licenses.md`。
+- 第三方运行时：Node.js、Windows WinForms/.NET（Microsoft 许可）；无第三方 npm 或 NuGet 包，桌面协议测试使用自写控制台运行器。详见 `THIRD_PARTY_NOTICES.md` 和 `docs/reports/third-party-licenses.md`。
 - 旧项目关系：仅作为外部接口与行为需求参考，不复制源码、测试或文档正文；但本次不是严格隔离洁净室，相关限制必须在论文“研究限制”中披露。
 
 ## 14. 研究限制与后续工作

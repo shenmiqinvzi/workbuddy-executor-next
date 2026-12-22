@@ -20,7 +20,7 @@
 要求：Windows 10/11（桌面客户端）或可运行 Node.js 的系统；Node.js **≥ 22.13**（开发验证于 v24.19.0），.NET **10 SDK**（仅桌面客户端）。
 
 ```powershell
-cd E:\javaproject\workbuddy-executor-next
+cd path\to\workbuddy-executor-next
 node .\bin\wbx.mjs init --config .\wbx.config.json
 node .\bin\wbx.mjs doctor --config .\wbx.config.json
 node .\bin\wbx.mjs serve --config .\wbx.config.json

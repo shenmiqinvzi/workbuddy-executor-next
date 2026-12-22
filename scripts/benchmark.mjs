@@ -45,7 +45,7 @@ try {
   const sorted = [...timings].sort((a, b) => a - b);
   const p = (q) => sorted[Math.min(sorted.length - 1, Math.floor((sorted.length - 1) * q))];
   const stats = runtime.service.getStats();
-  console.log(JSON.stringify({
+  const report = {
     generatedAt: new Date().toISOString(),
     node: process.version,
     platform: `${os.platform()} ${os.release()} ${os.arch()}`,
@@ -56,7 +56,11 @@ try {
     listedTasks: listed.tasks?.length ?? listed.length ?? null,
     totalTasks: stats.tasks?.total ?? null,
     note: 'Local task service operations only; excludes model execution, network, UI rendering and LLM time.'
-  }, null, 2));
+  };
+  const output = path.resolve(process.argv[3] ?? path.join('docs', 'reports', 'benchmark-200.json'));
+  fs.mkdirSync(path.dirname(output), { recursive: true });
+  fs.writeFileSync(output, `${JSON.stringify(report, null, 2)}\n`, 'utf8');
+  console.log(JSON.stringify(report, null, 2));
 } finally {
   await runtime.close({ drain: false });
   fs.rmSync(root, { recursive: true, force: true });
