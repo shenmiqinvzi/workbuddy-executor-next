@@ -8,6 +8,12 @@ import { WorkspaceGuard } from './core/workspace.mjs';
 import { TaskService } from './core/task-service.mjs';
 import { Scheduler } from './core/scheduler.mjs';
 import { createExecutors } from './executors/index.mjs';
+import { createPlanService } from './plans/service.mjs';
+import { createResourceService } from './resources/service.mjs';
+import { createSemanticReviewer } from './core/reviewer.mjs';
+import { createSemanticReviewService } from './core/semantic-review-service.mjs';
+import { createReportAuthenticator } from './core/report-auth.mjs';
+import { RecoveryService } from './recovery/index.mjs';
 import { WbxError, randomId } from './util.mjs';
 
 export function createRuntime({ configPath = null, cwd = process.cwd(), env = process.env, overrides = {}, startScheduler = true, acquireLock = true, logger = null } = {}) {
@@ -30,8 +36,23 @@ export function createRuntime({ configPath = null, cwd = process.cwd(), env = pr
       logger: log
     });
     const service = new TaskService({ db, config, guard, logger: log });
-    const executors = createExecutors({ config, logger: log, guard });
-    const scheduler = new Scheduler({ service, executors, config, guard, logger: log });
+    const executors = createExecutors(config, { logger: log, guard });
+    // Report authentication is opt-in. Never generate an ephemeral key that
+    // an external executor could not possibly share; a requested-but-incomplete
+    // configuration fails startup instead.
+    const reportAuthRequested = Boolean(
+      (config.reportAuth && typeof config.reportAuth === 'object' && Object.keys(config.reportAuth).length > 0)
+      || env.WBX_REPORT_SECRET
+      || env.WBX_REPORT_KEY_ID
+    );
+    const reportAuth = reportAuthRequested
+      ? createReportAuthenticator(config, { env, generateIfMissing: false })
+      : null;
+    const scheduler = new Scheduler({ service, executors, config, guard, logger: log, reportAuth });
+    const reviewer = createSemanticReviewer({ config, logger: log, guard, adapters: executors });
+    const semanticReviews = createSemanticReviewService({ taskService: service, reviewer, logger: log });
+    const resources = createResourceService({ db, executors, config, logger: log, guard });
+    const recovery = new RecoveryService({ db, taskService: service });
     const runtime = {
       config,
       token,
@@ -42,6 +63,13 @@ export function createRuntime({ configPath = null, cwd = process.cwd(), env = pr
       service,
       executors,
       scheduler,
+      reviewer,
+      semanticReviews,
+      resources,
+      recovery,
+      reportAuth,
+      planService: null,
+      readOnly: config.server.readOnly === true,
       instanceId: randomId('instance'),
       startedAt: new Date().toISOString(),
       lockPath: lock?.path ?? null,
@@ -49,9 +77,14 @@ export function createRuntime({ configPath = null, cwd = process.cwd(), env = pr
       closed: false,
       start() {
         if (this.closed) throw new WbxError('RUNTIME_CLOSED', 'Runtime is closed', { status: 500 });
+        // Read-only mode intentionally performs no startup recovery, scheduling,
+        // plan advancement or background resource collection.
+        if (this.readOnly) return this;
         if (!this.schedulerStarted) {
           this.service.recoverInterrupted({ all: true });
           this.scheduler.start();
+          this.planService.startAutoAdvance();
+          if (this.config.resources?.enabled === true) this.resources.start();
           this.schedulerStarted = true;
         }
         return this;
@@ -60,14 +93,28 @@ export function createRuntime({ configPath = null, cwd = process.cwd(), env = pr
         if (this.closed) return;
         this.closed = true;
         try {
+          this.planService?.close();
+          await this.resources.stop();
           await this.scheduler.stop({ drain, timeoutMs });
         } finally {
           try { this.db.close(); } catch { /* ignore */ }
           if (lock) releaseInstanceLock(lock);
         }
       },
-      publicConfig: () => publicConfig(config)
+      publicConfig: () => {
+        const view = publicConfig(config);
+        if (reportAuth) {
+          view.reportAuth = {
+            configured: true,
+            requireEnvelope: reportAuth.requireEnvelope,
+            windowSeconds: reportAuth.windowSeconds,
+            futureSkewSeconds: reportAuth.futureSkewSeconds
+          };
+        }
+        return view;
+      }
     };
+    runtime.planService = createPlanService(runtime);
     if (startScheduler) runtime.start();
     return runtime;
   } catch (error) {

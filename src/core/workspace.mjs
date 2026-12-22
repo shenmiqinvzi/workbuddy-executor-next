@@ -48,6 +48,18 @@ export class WorkspaceGuard {
     this.logger = logger;
   }
 
+  assertScopeVerifiable(workspace, scope) {
+    const { skipped } = this.listFiles(workspace, scope, { hash: false });
+    const blocked = skipped.filter((item) => String(item.reason ?? '').startsWith('excluded by workspace configuration'));
+    if (blocked.length > 0) {
+      throw new WbxError(
+        'SCOPE_VIOLATION',
+        'The declared scope includes paths excluded by workspace configuration and cannot be verified',
+        { status: 400, details: { paths: blocked.map((item) => item.path) } }
+      );
+    }
+  }
+
   resolveWorkspace(input) {
     if (typeof input !== 'string' || input.length === 0) {
       throw new WbxError('VALIDATION_FAILED', 'workspace must be a non-empty path', { status: 400 });
@@ -127,20 +139,86 @@ export class WorkspaceGuard {
     return results;
   }
 
+  readFileBounded(full, { label = full, maxBytes = this.maxFileBytes } = {}) {
+    let before;
+    try {
+      before = fs.lstatSync(full);
+    } catch (error) {
+      throw new WbxError('NOT_FOUND', `Path does not exist: ${label}`, { status: 404, cause: error });
+    }
+    if (before.isSymbolicLink()) {
+      throw new WbxError('SCOPE_VIOLATION', `Symbolic links are not allowed in workspace paths: ${label}`, { status: 400 });
+    }
+    if (!before.isFile()) throw new WbxError('VALIDATION_FAILED', `Path is not a regular file: ${label}`, { status: 400 });
+    if (before.size > maxBytes) {
+      throw new WbxError('WORKSPACE_FILE_UNVERIFIABLE', `File ${label} exceeds hash limit (${before.size} bytes)`, { status: 409 });
+    }
+    const flags = fs.constants.O_RDONLY | (fs.constants.O_NOFOLLOW ?? 0);
+    let fd;
+    try {
+      fd = fs.openSync(full, flags);
+    } catch (error) {
+      if (error?.code === 'ELOOP') {
+        throw new WbxError('SCOPE_VIOLATION', `Symbolic links are not allowed in workspace paths: ${label}`, { status: 400 });
+      }
+      throw error;
+    }
+    try {
+      const opened = fs.fstatSync(fd);
+      if (!opened.isFile()) throw new WbxError('VALIDATION_FAILED', `Path is not a regular file: ${label}`, { status: 400 });
+      if (opened.size > maxBytes) {
+        throw new WbxError('WORKSPACE_FILE_UNVERIFIABLE', `File ${label} exceeds hash limit (${opened.size} bytes)`, { status: 409 });
+      }
+      const buffer = Buffer.allocUnsafe(opened.size);
+      let offset = 0;
+      while (offset < opened.size) {
+        const read = fs.readSync(fd, buffer, offset, opened.size - offset, offset);
+        if (read === 0) break;
+        offset += read;
+      }
+      const extra = Buffer.allocUnsafe(1);
+      const grown = fs.readSync(fd, extra, 0, 1, offset);
+      const after = fs.fstatSync(fd);
+      if (offset !== opened.size || grown !== 0 || after.size !== opened.size || after.mtimeMs !== opened.mtimeMs) {
+        throw new WbxError('WORKSPACE_FILE_UNVERIFIABLE', `File ${label} changed while it was being read`, { status: 409 });
+      }
+      return buffer.subarray(0, offset);
+    } finally {
+      fs.closeSync(fd);
+    }
+  }
+
   listFiles(workspace, scope = ['**'], { hash = false } = {}) {
     const root = fs.realpathSync.native(workspace);
     this.assertAllowed(root);
     const patterns = scope.map((item, i) => normalizeScopePattern(item, `scope[${i}]`));
     const files = [];
+    const links = [];
     const skipped = [];
     let visited = 0;
+    // A scope such as "src/**" must not walk unrelated giant trees such as
+    // node_modules. This also lets an excluded directory be ignored only when
+    // the declared scope cannot select anything inside it.
+    const canMatchAtOrBelow = (rel) => patterns.some((pattern) => {
+      if (pattern === '**') return true;
+      if (pattern.endsWith('/**')) {
+        const prefix = pattern.slice(0, -3);
+        return rel === prefix || rel.startsWith(`${prefix}/`) || prefix.startsWith(`${rel}/`);
+      }
+      return pattern === rel || pattern.startsWith(`${rel}/`);
+    });
     const walk = (directory) => {
       const entries = fs.readdirSync(directory, { withFileTypes: true });
       entries.sort((a, b) => a.name.localeCompare(b.name));
       for (const entry of entries) {
-        if (this.exclude.has(entry.name)) continue;
         const full = path.join(directory, entry.name);
         const rel = pathToPosix(path.relative(root, full));
+        if (this.exclude.has(entry.name)) {
+          if (canMatchAtOrBelow(rel)) {
+            skipped.push({ path: rel, reason: 'excluded by workspace configuration' });
+          }
+          continue;
+        }
         let stat;
         try {
           stat = fs.lstatSync(full);
@@ -149,18 +227,32 @@ export class WorkspaceGuard {
           continue;
         }
         if (stat.isSymbolicLink()) {
+          let target = null;
+          let inside = false;
+          try {
+            target = fs.readlinkSync(full);
+            if (this.allowSymlinks) {
+              const resolved = fs.realpathSync.native(full);
+              inside = isWithin(root, resolved);
+            }
+          } catch (error) {
+            skipped.push({ path: rel, reason: `symlink read failed: ${error.code ?? error.message}` });
+          }
+          if (patterns.some((pattern) => scopeMatches(pattern, rel))) {
+            links.push({ path: rel, target, inside });
+          }
           if (!this.allowSymlinks) {
             skipped.push({ path: rel, reason: 'symbolic link' });
             continue;
           }
-          const target = fs.realpathSync.native(full);
-          if (!isWithin(root, target)) {
-            skipped.push({ path: rel, reason: 'symlink escapes workspace' });
+          if (target === null || !inside) {
+            skipped.push({ path: rel, reason: 'symlink escapes workspace or is unreadable' });
             continue;
           }
+          continue;
         }
         if (stat.isDirectory()) {
-          walk(full);
+          if (canMatchAtOrBelow(rel)) walk(full);
           continue;
         }
         if (!stat.isFile()) continue;
@@ -171,25 +263,28 @@ export class WorkspaceGuard {
         if (!patterns.some((pattern) => scopeMatches(pattern, rel))) continue;
         const item = { path: rel, size: stat.size, mtimeMs: Math.trunc(stat.mtimeMs) };
         if (hash) {
-          if (stat.size > this.maxFileBytes) {
-            skipped.push({ path: rel, reason: `file exceeds hash limit (${stat.size} bytes)` });
-            continue;
-          }
-          item.sha256 = sha256(fs.readFileSync(full));
+          const content = this.readFileBounded(full, { label: rel });
+          item.size = content.length;
+          item.sha256 = sha256(content);
         }
         files.push(item);
       }
     };
     walk(root);
     files.sort((a, b) => a.path.localeCompare(b.path));
+    links.sort((a, b) => a.path.localeCompare(b.path));
     skipped.sort((a, b) => a.path.localeCompare(b.path));
-    return { root, files, skipped };
+    return { root, files, links, skipped };
   }
 
   snapshot(workspace, scope = ['**']) {
-    const { files, skipped } = this.listFiles(workspace, scope, { hash: true });
-    const digest = sha256(canonicalJson(files.map(({ path: p, size, sha256: hash }) => ({ path: p, size, sha256: hash }))));
-    return { workspace: fs.realpathSync.native(workspace), scope: [...scope], files, skipped, digest, createdAt: new Date().toISOString() };
+    const { files, links, skipped } = this.listFiles(workspace, scope, { hash: true });
+    const digest = sha256(canonicalJson({
+      files: files.map(({ path: p, size, sha256: hash }) => ({ path: p, size, sha256: hash })),
+      links: links.map(({ path: p, target, inside }) => ({ path: p, target, inside })),
+      skipped: skipped.map(({ path: p, reason }) => ({ path: p, reason }))
+    }));
+    return { workspace: fs.realpathSync.native(workspace), scope: [...scope], files, links, skipped, digest, createdAt: new Date().toISOString() };
   }
 
   diffSnapshots(before, after) {
@@ -204,7 +299,30 @@ export class WorkspaceGuard {
       else if (old.sha256 !== info.sha256 || old.size !== info.size) modified.push(file);
     }
     for (const file of left.keys()) if (!right.has(file)) removed.push(file);
-    return { added: added.sort(), removed: removed.sort(), modified: modified.sort() };
+    const leftLinks = new Map((before.links ?? []).map((link) => [link.path, link]));
+    const rightLinks = new Map((after.links ?? []).map((link) => [link.path, link]));
+    const unsafeLinks = [];
+    for (const [linkPath, info] of rightLinks) {
+      const old = leftLinks.get(linkPath);
+      const changed = !old || old.target !== info.target || old.inside !== info.inside;
+      if (changed && info.inside === false) unsafeLinks.push(linkPath);
+    }
+    const skippedBefore = new Map((before.skipped ?? []).map((item) => [item.path, item.reason]));
+    const skippedAfter = new Map((after.skipped ?? []).map((item) => [item.path, item.reason]));
+    const skippedChanged = [];
+    for (const [itemPath, reason] of skippedAfter) {
+      if (skippedBefore.get(itemPath) !== reason) skippedChanged.push(itemPath);
+    }
+    for (const itemPath of skippedBefore.keys()) {
+      if (!skippedAfter.has(itemPath)) skippedChanged.push(itemPath);
+    }
+    return {
+      added: added.sort(),
+      removed: removed.sort(),
+      modified: modified.sort(),
+      unsafeLinks: unsafeLinks.sort(),
+      skippedChanged: [...new Set(skippedChanged)].sort()
+    };
   }
 
   changesOutsideScope(diff, scope) {

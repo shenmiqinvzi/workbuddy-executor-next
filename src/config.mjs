@@ -8,7 +8,7 @@ export const CONFIG_VERSION = 1;
 
 const DEFAULTS = {
   version: CONFIG_VERSION,
-  server: { host: '127.0.0.1', port: 18765 },
+  server: { host: '127.0.0.1', port: 18765, readOnly: false },
   dataDir: './data',
   maxConcurrent: 1,
   queue: { pollIntervalMs: 250, leaseSeconds: 180 },
@@ -16,12 +16,15 @@ const DEFAULTS = {
   workspace: {
     exclude: ['.git', 'node_modules', 'dist', 'coverage', '.next', '.cache'],
     maxScanFiles: 20000,
-    maxFileBytes: 8 * 1024 * 1024
+    maxFileBytes: 8 * 1024 * 1024,
+    maxArtifactBytes: 64 * 1024 * 1024
   },
   auth: { token: null, tokenFile: 'token' },
   executors: {},
   logging: { level: 'info', file: 'logs/wbx.log', rotateBytes: 8388608 },
   automation: { enabled: false, armed: false, mode: 'per_task_confirmed' },
+  reviewer: null,
+  reportAuth: null,
   limits: { bodyBytes: 2 * 1024 * 1024, outputBytes: 1024 * 1024, maxAttempts: 8, taskTimeoutSeconds: 86400 }
 };
 
@@ -43,6 +46,7 @@ export function loadConfig({ configPath = null, env = process.env, overrides = {
   const workspaceRoots = (merged.workspaceRoots ?? ['.']).map((root) => path.resolve(baseDir, root));
   const loggingFile = merged.logging.file ? path.resolve(baseDir, merged.logging.file) : null;
   const executors = normalizeExecutors(merged.executors ?? {}, baseDir);
+  const reviewer = normalizeReviewerConfig(merged.reviewer);
   const token = resolveToken(merged, dataDir, env);
   const config = {
     ...merged,
@@ -51,6 +55,7 @@ export function loadConfig({ configPath = null, env = process.env, overrides = {
     dataDir,
     workspaceRoots,
     executors,
+    reviewer,
     logging: { ...merged.logging, file: loggingFile },
     auth: { ...merged.auth, token: token.value },
     tokenSource: token.source
@@ -81,6 +86,11 @@ function mergeConfig(base, fileConfig, env, overrides) {
   const merged = deepMerge(base, expandEnv(fileConfig, env));
   if (env.WBX_HOST) merged.server.host = env.WBX_HOST;
   if (env.WBX_PORT) merged.server.port = Number(env.WBX_PORT);
+  if (env.WBX_READ_ONLY !== undefined) {
+    const flag = String(env.WBX_READ_ONLY).trim().toLowerCase();
+    assert(['1', 'true', 'yes', 'on', '0', 'false', 'no', 'off'].includes(flag), 'CONFIG_INVALID', 'WBX_READ_ONLY must be true/false');
+    merged.server.readOnly = ['1', 'true', 'yes', 'on'].includes(flag);
+  }
   if (env.WBX_DATA_DIR) merged.dataDir = env.WBX_DATA_DIR;
   if (env.WBX_MAX_CONCURRENT) merged.maxConcurrent = Number(env.WBX_MAX_CONCURRENT);
   if (env.WBX_LOG_LEVEL) merged.logging.level = env.WBX_LOG_LEVEL;
@@ -117,6 +127,7 @@ function validateConfig(config) {
   assert(isPlainObject(config.server), 'CONFIG_INVALID', 'server must be an object');
   assertString(config.server.host, 'server.host', { min: 1, max: 255 });
   assert(Number.isInteger(config.server.port) && config.server.port >= 0 && config.server.port <= 65535, 'CONFIG_INVALID', 'server.port must be an integer between 0 and 65535');
+  assert(typeof config.server.readOnly === 'boolean', 'CONFIG_INVALID', 'server.readOnly must be a boolean');
   assert(Number.isInteger(config.maxConcurrent) && config.maxConcurrent >= 1 && config.maxConcurrent <= 64, 'CONFIG_INVALID', 'maxConcurrent must be between 1 and 64');
   assert(Array.isArray(config.workspaceRoots) && config.workspaceRoots.length > 0, 'CONFIG_INVALID', 'workspaceRoots must contain at least one path');
   assert(Number.isInteger(config.queue.leaseSeconds) && config.queue.leaseSeconds >= 10, 'CONFIG_INVALID', 'queue.leaseSeconds must be at least 10');
@@ -150,10 +161,16 @@ function normalizeExecutors(executors, baseDir) {
       executor.endpoint = raw.endpoint;
       executor.timeoutSeconds = raw.timeoutSeconds ?? 3600;
     }
+    const nativeType = type === 'codex' || type === 'workbuddy' || type === 'dsh';
+    if (nativeType) {
+      normalizeNativeExecutor(raw, executor, executorId, baseDir);
+    }
     if (type === 'codex' || type === 'process' || type === 'workbuddy' || type === 'dsh') {
-      assert(typeof raw.command === 'string' && raw.command.length > 0, 'CONFIG_INVALID', `executors.${executorId}.command is required for ${type}`);
-      executor.command = raw.command;
-      executor.args = Array.isArray(raw.args) ? raw.args : [];
+      if (!nativeType || executor.transport === 'command') {
+        assert(typeof raw.command === 'string' && raw.command.length > 0, 'CONFIG_INVALID', `executors.${executorId}.command is required for ${type}`);
+        executor.command = raw.command;
+        executor.args = Array.isArray(raw.args) ? raw.args : [];
+      }
     }
     if (type === 'local') {
       assert(raw.enableDemoExecutor === true, 'CONFIG_INVALID', `executors.${executorId}: the local demo executor requires enableDemoExecutor=true`);
@@ -161,6 +178,99 @@ function normalizeExecutors(executors, baseDir) {
     output[executorId] = executor;
   }
   return output;
+}
+
+function isHttpUrl(value) {
+  if (typeof value !== 'string' || value.length === 0) return false;
+  try {
+    const parsed = new URL(value);
+    return parsed.protocol === 'http:' || parsed.protocol === 'https:';
+  } catch {
+    return false;
+  }
+}
+
+function normalizeNativeExecutor(raw, executor, executorId, baseDir) {
+  const transport = raw.transport ?? (raw.endpoint ? 'endpoint' : 'command');
+  assert(['command', 'endpoint'].includes(transport), 'CONFIG_INVALID', `executors.${executorId}.transport must be command or endpoint`);
+  executor.transport = transport;
+  executor.args = Array.isArray(raw.args) ? raw.args : [];
+  assert(executor.args.every((item) => typeof item === 'string'), 'CONFIG_INVALID', `executors.${executorId}.args must contain only strings`);
+  if (raw.timeoutSeconds !== undefined) {
+    assert(Number.isFinite(raw.timeoutSeconds) && raw.timeoutSeconds > 0 && raw.timeoutSeconds <= 86400, 'CONFIG_INVALID', `executors.${executorId}.timeoutSeconds must be a positive finite number no greater than 86400`);
+    executor.timeoutSeconds = raw.timeoutSeconds;
+  } else {
+    executor.timeoutSeconds = 3600;
+  }
+  if (raw.headers !== undefined) {
+    assert(isPlainObject(raw.headers) && Object.values(raw.headers).every((value) => typeof value === 'string'), 'CONFIG_INVALID', `executors.${executorId}.headers must map strings to strings`);
+    executor.headers = { ...raw.headers };
+  }
+  if (raw.env !== undefined) {
+    assert(isPlainObject(raw.env) && Object.values(raw.env).every((value) => typeof value === 'string'), 'CONFIG_INVALID', `executors.${executorId}.env must map strings to strings`);
+    executor.env = { ...raw.env };
+  }
+  if (raw.inputMode !== undefined) {
+    assert(['prompt', 'json', 'none'].includes(raw.inputMode), 'CONFIG_INVALID', `executors.${executorId}.inputMode must be prompt, json or none`);
+    executor.inputMode = raw.inputMode;
+  }
+  if (raw.jsonLines !== undefined) {
+    assert(typeof raw.jsonLines === 'boolean', 'CONFIG_INVALID', `executors.${executorId}.jsonLines must be a boolean`);
+    executor.jsonLines = raw.jsonLines;
+  }
+  if (raw.endpoint !== undefined && raw.endpoint !== null) {
+    assert(isHttpUrl(raw.endpoint), 'CONFIG_INVALID', `executors.${executorId}.endpoint must be an http(s) URL`);
+  }
+  if (transport === 'endpoint') {
+    assert(isHttpUrl(raw.endpoint), 'CONFIG_INVALID', `executors.${executorId}.endpoint must be an http(s) URL for endpoint transport`);
+    executor.endpoint = raw.endpoint;
+    executor.command = raw.command ?? null;
+  } else {
+    assert(typeof raw.command === 'string' && raw.command.length > 0, 'CONFIG_INVALID', `executors.${executorId}.command is required for command transport`);
+    executor.command = raw.command;
+  }
+  for (const field of ['cancelEndpoint', 'probeEndpoint', 'quotaEndpoint']) {
+    if (raw[field] !== undefined && raw[field] !== null) {
+      assert(isHttpUrl(raw[field]), 'CONFIG_INVALID', `executors.${executorId}.${field} must be an http(s) URL`);
+      executor[field] = raw[field];
+    }
+  }
+  if (raw.cwd !== undefined && raw.cwd !== null) {
+    assert(typeof raw.cwd === 'string' && raw.cwd.length > 0, 'CONFIG_INVALID', `executors.${executorId}.cwd must be a non-empty path`);
+    executor.cwd = path.resolve(baseDir, raw.cwd);
+  }
+}
+
+export function normalizeReviewerConfig(raw) {
+  if (raw === undefined || raw === null) return null;
+  assert(isPlainObject(raw), 'CONFIG_INVALID', 'reviewer must be an object');
+  const id = raw.id ?? 'independent-semantic-reviewer';
+  assertString(id, 'reviewer.id', { min: 1, max: 120 });
+  const command = raw.command ?? null;
+  if (command !== null) assertString(command, 'reviewer.command', { min: 1, max: 1024 });
+  const args = raw.args ?? [];
+  assert(Array.isArray(args) && args.every((item) => typeof item === 'string'), 'CONFIG_INVALID', 'reviewer.args must be an array of strings');
+  const env = raw.env ?? {};
+  assert(isPlainObject(env) && Object.values(env).every((value) => typeof value === 'string'), 'CONFIG_INVALID', 'reviewer.env must map strings to strings');
+  const timeoutSeconds = raw.timeoutSeconds ?? 300;
+  assert(Number.isFinite(timeoutSeconds) && timeoutSeconds > 0 && timeoutSeconds <= 86400, 'CONFIG_INVALID', 'reviewer.timeoutSeconds must be a positive finite number no greater than 86400');
+  const maxOutputBytes = raw.maxOutputBytes ?? 1024 * 1024;
+  assert(Number.isInteger(maxOutputBytes) && maxOutputBytes >= 1024 && maxOutputBytes <= 64 * 1024 * 1024, 'CONFIG_INVALID', 'reviewer.maxOutputBytes must be an integer between 1024 and 67108864');
+  const maxSnapshotFiles = raw.maxSnapshotFiles ?? 500;
+  assert(Number.isInteger(maxSnapshotFiles) && maxSnapshotFiles >= 1 && maxSnapshotFiles <= 20000, 'CONFIG_INVALID', 'reviewer.maxSnapshotFiles must be an integer between 1 and 20000');
+  const maxSnapshotBytes = raw.maxSnapshotBytes ?? 64 * 1024 * 1024;
+  assert(Number.isInteger(maxSnapshotBytes) && maxSnapshotBytes >= 1024 && maxSnapshotBytes <= 1024 * 1024 * 1024, 'CONFIG_INVALID', 'reviewer.maxSnapshotBytes must be an integer between 1024 and 1073741824');
+  return {
+    ...raw,
+    id,
+    command,
+    args: [...args],
+    env: { ...env },
+    timeoutSeconds,
+    maxOutputBytes,
+    maxSnapshotFiles,
+    maxSnapshotBytes
+  };
 }
 
 function normalizeModel(model, executorId, providerId, index) {
@@ -310,11 +420,26 @@ export function publicConfig(config) {
     workspace: config.workspace,
     logging: { level: config.logging.level },
     automation: config.automation,
+    reportAuth: config.reportAuth ? {
+      configured: true,
+      requireEnvelope: config.reportAuth.requireEnvelope === true || config.reportAuth.strict === true,
+      windowSeconds: config.reportAuth.windowSeconds ?? 300,
+      futureSkewSeconds: config.reportAuth.futureSkewSeconds ?? 0
+    } : null,
+    reviewer: config.reviewer ? {
+      id: config.reviewer.id,
+      command: config.reviewer.command,
+      timeoutSeconds: config.reviewer.timeoutSeconds,
+      maxOutputBytes: config.reviewer.maxOutputBytes,
+      maxSnapshotFiles: config.reviewer.maxSnapshotFiles,
+      maxSnapshotBytes: config.reviewer.maxSnapshotBytes
+    } : null,
     executors: Object.fromEntries(Object.entries(config.executors).map(([id, executor]) => [id, {
       type: executor.type,
       enabled: executor.enabled,
       providerId: executor.providerId,
       connectionId: executor.connectionId,
+      transport: executor.transport ?? null,
       endpoint: executor.endpoint ?? null,
       command: executor.command ?? null,
       models: executor.models.map((model) => model.id)

@@ -2,6 +2,7 @@ import readline from 'node:readline';
 import { WbxError, asWbxError, isPlainObject } from '../util.mjs';
 import { modelCatalog } from '../config.mjs';
 import { aggregateQuota } from '../core/quota.mjs';
+import { LEGACY_MCP_TOOLS, isLegacyMcpTool, callLegacyMcpTool } from '../compat/mcp-tools.mjs';
 
 const SERVER_NAME = 'workbuddy-executor-next';
 const SERVER_VERSION = '0.1.0';
@@ -110,13 +111,13 @@ const TOOLS = [
   },
   {
     name: 'wbx_create_review',
-    description: 'Record an immutable manual review for a task awaiting review.',
+    description: 'Record an immutable non-independent review note. Independent verdicts require wbx_semantic_review or a trusted local operator endpoint.',
     inputSchema: {
       type: 'object',
       properties: {
         taskId: { type: 'string' }, operationId: { type: 'string' }, expectedRevision: { type: 'integer' },
         expectedAttemptId: { type: 'string' }, verdict: { type: 'string', enum: ['passed', 'failed'] },
-        summary: { type: 'string' }, reviewer: { type: 'string' }, independent: { type: 'boolean' }
+        summary: { type: 'string' }, reviewer: { type: 'string' }
       },
       required: ['taskId', 'operationId', 'expectedRevision', 'verdict', 'summary'],
       additionalProperties: false
@@ -146,8 +147,73 @@ const TOOLS = [
     name: 'wbx_export_task',
     description: 'Export a redacted task record with events, attempts, reviews and audit trail.',
     inputSchema: { type: 'object', properties: { taskId: { type: 'string' } }, required: ['taskId'], additionalProperties: false }
+  },
+  {
+    name: 'wbx_semantic_review',
+    description: 'Run the configured independent semantic reviewer against the current task snapshot and persist its review verdict. It does not change the worker attempt.',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        taskId: { type: 'string' }, operationId: { type: 'string' }, expectedRevision: { type: 'integer' },
+        expectedAttemptId: { type: 'string' }
+      },
+      required: ['taskId', 'operationId', 'expectedRevision'],
+      additionalProperties: false
+    }
+  },
+  {
+    name: 'wbx_create_collaboration_plan',
+    description: 'Create or replay an immutable collaboration plan revision. Steps become tasks only after a separate one-time user confirmation.',
+    inputSchema: { type: 'object', properties: { planId: { type: 'string' }, revision: { type: 'integer' }, title: { type: 'string' }, description: { type: 'string' }, policy: { type: 'object' }, steps: { type: 'array' } }, required: ['planId', 'revision', 'title', 'steps'], additionalProperties: false }
+  },
+  {
+    name: 'wbx_list_collaboration_plans',
+    description: 'List collaboration plans and their current confirmation/run status.',
+    inputSchema: { type: 'object', properties: {}, additionalProperties: false }
+  },
+  {
+    name: 'wbx_preview_collaboration_plan',
+    description: 'Preview a stored collaboration plan revision without creating tasks or consuming it.',
+    inputSchema: { type: 'object', properties: { planId: { type: 'string' }, revision: { type: 'integer' } }, required: ['planId', 'revision'], additionalProperties: false }
+  },
+  {
+    name: 'wbx_plan_status',
+    description: 'Read confirmation and step status for a collaboration plan revision.',
+    inputSchema: { type: 'object', properties: { planId: { type: 'string' }, revision: { type: 'integer' } }, required: ['planId', 'revision'], additionalProperties: false }
+  },
+  {
+    name: 'wbx_request_plan_confirmation',
+    description: 'Create a short-lived one-time confirmation challenge. The local user must confirm it through the workbench or CLI before any step can start.',
+    inputSchema: { type: 'object', properties: { planId: { type: 'string' }, revision: { type: 'integer' }, ttlSeconds: { type: 'integer', minimum: 1 } }, required: ['planId', 'revision'], additionalProperties: false }
+  },
+  {
+    name: 'wbx_cancel_collaboration_plan',
+    description: 'Cancel a collaboration plan run after user confirmation, using a stable operationId.',
+    inputSchema: { type: 'object', properties: { planId: { type: 'string' }, revision: { type: 'integer' }, operationId: { type: 'string' }, reason: { type: 'string' } }, required: ['planId', 'revision', 'operationId'], additionalProperties: false }
+  },
+  {
+    name: 'wbx_resource_quotas',
+    description: 'Read observed quota snapshots without contacting a provider. Unknown values remain null.',
+    inputSchema: { type: 'object', properties: { includeStale: { type: 'boolean' } }, additionalProperties: false }
+  },
+  {
+    name: 'wbx_resource_credits',
+    description: 'Read observed credit snapshots without contacting a provider. Unknown values remain null.',
+    inputSchema: { type: 'object', properties: { includeStale: { type: 'boolean' } }, additionalProperties: false }
+  },
+  {
+    name: 'wbx_resource_capacity',
+    description: 'Read shared task capacity derived from the authoritative SQLite state.',
+    inputSchema: { type: 'object', properties: {}, additionalProperties: false }
+  },
+  {
+    name: 'wbx_resource_collect',
+    description: 'Explicitly collect configured resource observations. This may contact configured local provider endpoints; read tools never do.',
+    inputSchema: { type: 'object', properties: { force: { type: 'boolean' } }, additionalProperties: false }
   }
 ];
+
+const ALL_TOOLS = [...TOOLS, ...LEGACY_MCP_TOOLS];
 
 export function attachMcp({ runtime, input = process.stdin, output = process.stdout, logger = runtime.logger } = {}) {
   const rl = readline.createInterface({ input, crlfDelay: Infinity });
@@ -196,7 +262,7 @@ export function attachMcp({ runtime, input = process.stdin, output = process.std
     }
     if (method === 'notifications/initialized') return null;
     if (method === 'ping') return { jsonrpc: '2.0', id, result: {} };
-    if (method === 'tools/list') return { jsonrpc: '2.0', id, result: { tools: TOOLS } };
+    if (method === 'tools/list') return { jsonrpc: '2.0', id, result: { tools: ALL_TOOLS } };
     if (method === 'prompts/list') return { jsonrpc: '2.0', id, result: { prompts: [] } };
     if (method === 'resources/list') return { jsonrpc: '2.0', id, result: { resources: [] } };
     if (method === 'tools/call') {
@@ -227,7 +293,7 @@ export function attachMcp({ runtime, input = process.stdin, output = process.std
 
   rl.on('close', () => { closed = true; });
   return {
-    tools: TOOLS,
+    tools: ALL_TOOLS,
     close() {
       closed = true;
       rl.close();
@@ -237,6 +303,7 @@ export function attachMcp({ runtime, input = process.stdin, output = process.std
 
 export async function callTool(runtime, name, args = {}) {
   if (!isPlainObject(args)) throw new WbxError('VALIDATION_FAILED', 'Tool arguments must be an object');
+  if (isLegacyMcpTool(name)) return callLegacyMcpTool(runtime, name, args);
   const requireString = (key) => {
     if (typeof args[key] !== 'string' || !args[key]) throw new WbxError('VALIDATION_FAILED', `${key} is required`);
     return args[key];
@@ -273,7 +340,17 @@ export async function callTool(runtime, name, args = {}) {
     case 'wbx_accept_task':
       return runtime.service.acceptTask(requireString('taskId'), { ...args, actor: 'mcp' });
     case 'wbx_create_review':
-      return runtime.service.createManualReview(requireString('taskId'), { ...args, actor: 'mcp' });
+      return runtime.service.createManualReview(requireString('taskId'), {
+        operationId: args.operationId,
+        expectedRevision: args.expectedRevision,
+        expectedAttemptId: args.expectedAttemptId ?? null,
+        verdict: args.verdict,
+        summary: args.summary,
+        reviewer: args.reviewer,
+        // An agent connected over MCP cannot certify its own independence.
+        independent: false,
+        actor: 'mcp'
+      });
     case 'wbx_list_models':
       return { models: modelCatalog(runtime.config), note: 'Unknown pricing is not zero.' };
     case 'wbx_quota':
@@ -284,6 +361,41 @@ export async function callTool(runtime, name, args = {}) {
       return { roots: runtime.config.workspaceRoots, taskWorkspaces: runtime.service.db.all('SELECT DISTINCT workspace_path FROM tasks ORDER BY workspace_path').map((row) => row.workspace_path) };
     case 'wbx_export_task':
       return runtime.service.exportTask(requireString('taskId'));
+    case 'wbx_semantic_review':
+      return runtime.semanticReviews.reviewTask(requireString('taskId'), {
+        operationId: requireString('operationId'),
+        expectedRevision: args.expectedRevision,
+        expectedAttemptId: args.expectedAttemptId ?? null,
+        actor: 'mcp'
+      });
+    case 'wbx_create_collaboration_plan':
+      return runtime.planService.createPlan({
+        planId: args.planId, revision: args.revision, title: args.title,
+        description: args.description, policy: args.policy, steps: args.steps
+      }, { actor: 'mcp' });
+    case 'wbx_list_collaboration_plans':
+      return { plans: runtime.planService.listPlans() };
+    case 'wbx_preview_collaboration_plan':
+      return { plan: runtime.planService.preview(args.planId, args.revision) };
+    case 'wbx_plan_status':
+      return runtime.planService.status({ planId: args.planId, revision: args.revision });
+    case 'wbx_request_plan_confirmation':
+      return runtime.planService.requestConfirmation({
+        planId: args.planId, revision: args.revision, ttlSeconds: args.ttlSeconds, actor: 'mcp'
+      });
+    case 'wbx_cancel_collaboration_plan':
+      return runtime.planService.cancel({
+        planId: args.planId, revision: args.revision, operationId: requireString('operationId'),
+        reason: args.reason, actor: 'mcp'
+      });
+    case 'wbx_resource_quotas':
+      return { quotas: runtime.resources.listQuotas({ includeStale: args.includeStale === true }) };
+    case 'wbx_resource_credits':
+      return { credits: runtime.resources.listCreditBalances({ includeStale: args.includeStale === true }) };
+    case 'wbx_resource_capacity':
+      return { capacity: runtime.resources.getCapacity() };
+    case 'wbx_resource_collect':
+      return runtime.resources.collectOnce({ force: args.force === true });
     default:
       throw new WbxError('NOT_FOUND', `Unknown tool: ${name}`, { status: 404 });
   }

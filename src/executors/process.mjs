@@ -61,19 +61,35 @@ export class ProcessExecutor extends Executor {
     return lines.join('\n');
   }
 
-  stopEvidence(now = new Date()) {
+  stopEvidence(now, contract, attempt, source = null) {
     const at = now.toISOString();
-    if (this.config.stopSource) {
+    const identity = {
+      taskId: contract.taskId,
+      attemptId: attempt.id,
+      ...(attempt.session_id || contract.collaboration?.sessionId ? { sessionId: attempt.session_id ?? contract.collaboration?.sessionId } : {})
+    };
+    if (this.config.stopSource || source) {
       return {
         confirmed: true,
-        source: this.config.stopSource,
+        source: source ?? this.config.stopSource,
         at,
+        ...identity,
         ...(this.config.terminalRawType ? { rawType: this.config.terminalRawType } : {})
       };
     }
-    if (this.config.type === 'workbuddy') return { confirmed: true, source: 'native_idle', at };
-    if (this.config.type === 'dsh') return { confirmed: true, source: 'dsh_terminal_event', at, rawType: this.config.terminalRawType ?? 'turn/end' };
-    return { confirmed: true, source: 'process_exit', at };
+    if (this.config.type === 'workbuddy') return { confirmed: true, source: 'native_idle', at, ...identity };
+    if (this.config.type === 'dsh') return { confirmed: true, source: 'dsh_terminal_event', at, ...identity, rawType: this.config.terminalRawType ?? 'turn/end' };
+    return { confirmed: true, source: 'process_exit', at, ...identity };
+  }
+
+  _notDispatched(contract, attempt) {
+    return {
+      confirmed: true,
+      source: 'not_dispatched',
+      at: new Date().toISOString(),
+      taskId: contract.taskId,
+      attemptId: attempt.id
+    };
   }
 
   async execute(context) {
@@ -90,7 +106,7 @@ export class ProcessExecutor extends Executor {
       return {
         status: 'cancelled',
         error: { code: signal.reason?.code ?? 'CANCELLED', message: String(signal.reason?.message ?? 'Task was aborted before dispatch') },
-        stopEvidence: { confirmed: true, source: 'not_dispatched', at: new Date().toISOString() }
+        stopEvidence: this._notDispatched(contract, attempt)
       };
     }
     const args = this.buildArgs(contract, attempt, input, resumed);
@@ -118,33 +134,41 @@ export class ProcessExecutor extends Executor {
       let aborted = false;
       let timedOut = false;
       let timer = null;
+      let abortTimer = null;
       let closeSeen = false;
 
       const finish = (result) => {
         if (settled) return;
         settled = true;
         if (timer) clearTimeout(timer);
+        if (abortTimer) clearTimeout(abortTimer);
         signal?.removeEventListener('abort', onAbort);
         resolve(result);
       };
 
+      const abortProcess = (code, message) => {
+        aborted = true;
+        timedOut = code === 'DEADLINE_EXCEEDED';
+        killTree(child).catch(() => {});
+        // If the child never emits close after a kill, do not claim that the
+        // native process stopped. The task service will move it to waiting_stop
+        // (or retain it as unknown) until an operator confirms the observation.
+        abortTimer = setTimeout(() => {
+          if (!settled && !closeSeen) {
+            finish({
+              status: 'cancelled',
+              error: { code, message },
+              stopEvidence: { confirmed: false, reason: 'process_exit_not_observed', at: new Date().toISOString() }
+            });
+          }
+        }, 1500);
+        abortTimer.unref?.();
+      };
+
       const onAbort = () => {
         if (settled) return;
-        aborted = true;
-        timedOut = signal.reason?.code === 'DEADLINE_EXCEEDED';
-        killTree(child).finally(() => {
-          // If the child never emitted close after a kill, do not claim that the
-          // native process stopped. The task service will move it to waiting_stop.
-          setTimeout(() => {
-            if (!closeSeen) {
-              finish({
-                status: 'cancelled',
-                error: { code: timedOut ? 'DEADLINE_EXCEEDED' : 'CANCELLED', message: timedOut ? 'Task deadline exceeded' : 'Task was cancelled' },
-                stopEvidence: { confirmed: false, reason: 'process_exit_not_observed', at: new Date().toISOString() }
-              });
-            }
-          }, 1500).unref?.();
-        });
+        const code = signal.reason?.code === 'DEADLINE_EXCEEDED' ? 'DEADLINE_EXCEEDED' : (signal.reason?.code ?? 'CANCELLED');
+        abortProcess(code, code === 'DEADLINE_EXCEEDED' ? 'Task deadline exceeded' : String(signal.reason?.message ?? 'Task was cancelled'));
       };
 
       try {
@@ -160,7 +184,7 @@ export class ProcessExecutor extends Executor {
         finish({
           status: 'failed',
           error: { code: 'EXECUTOR_UNAVAILABLE', message: `Could not start executor: ${error.message}` },
-          stopEvidence: { confirmed: true, source: 'not_dispatched', at: new Date().toISOString() }
+          stopEvidence: this._notDispatched(contract, attempt)
         });
         return;
       }
@@ -175,14 +199,14 @@ export class ProcessExecutor extends Executor {
         finish({
           status: 'failed',
           error: { code: 'EXECUTOR_UNAVAILABLE', message: `Executor process error: ${error.message}` },
-          stopEvidence: { confirmed: true, source: 'not_dispatched', at: new Date().toISOString() }
+          stopEvidence: this._notDispatched(contract, attempt)
         });
       });
 
       child.on('close', (code, exitSignal) => {
         closeSeen = true;
         if (settled) return;
-        const evidence = this.stopEvidence();
+        const evidence = this.stopEvidence(new Date(), contract, attempt);
         if (aborted) {
           finish({
             status: 'cancelled',
@@ -224,9 +248,7 @@ export class ProcessExecutor extends Executor {
       }
       if (this.config.timeoutSeconds) {
         timer = setTimeout(() => {
-          timedOut = true;
-          aborted = true;
-          killTree(child);
+          if (!settled) abortProcess('EXECUTOR_TIMEOUT', `Executor exceeded its configured timeout of ${this.config.timeoutSeconds} seconds`);
         }, this.config.timeoutSeconds * 1000);
         timer.unref?.();
       }

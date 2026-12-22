@@ -1,14 +1,13 @@
 import { WbxError, randomId, sleep } from '../util.mjs';
 
-const ACTIVE_STATES = ['running', 'waiting_stop', 'waiting_input', 'unknown'];
-
 export class Scheduler {
-  constructor({ service, executors, config, guard, logger, now = () => new Date() }) {
+  constructor({ service, executors, config, guard, logger, now = () => new Date(), reportAuth = null }) {
     this.service = service;
     this.executors = executors;
     this.config = config;
     this.guard = guard;
     this.logger = logger;
+    this.reportAuth = reportAuth;
     this.now = now;
     this.workerId = `worker_${process.pid}_${randomId('w')}`;
     this.running = new Map();
@@ -32,6 +31,7 @@ export class Scheduler {
 
   async stop({ drain = true, timeoutMs = 10000 } = {}) {
     this.stopping = true;
+    if (this.loopPromise) await this.loopPromise;
     if (drain) {
       const deadline = Date.now() + timeoutMs;
       while (this.running.size > 0 && Date.now() < deadline) await sleep(25);
@@ -71,8 +71,14 @@ export class Scheduler {
   }
 
   _capacityUsed() {
-    const placeholders = ACTIVE_STATES.map(() => '?').join(', ');
-    return this.service.db.get(`SELECT COUNT(*) AS count FROM tasks WHERE state IN (${placeholders})`, ...ACTIVE_STATES).count;
+    // C07: pending/unknown outcomes retain capacity across TTL and client close.
+    // Union the persisted states with local runners so a worker that has not yet
+    // released its slot is not double-counted against its persisted task row.
+    const ids = new Set(this.service.db.all(
+      "SELECT id FROM tasks WHERE state IN ('running','waiting_input','waiting_stop','unknown')"
+    ).map((row) => row.id));
+    for (const id of this.running.keys()) ids.add(id);
+    return ids.size;
   }
 
   _expireDue() {
@@ -94,6 +100,26 @@ export class Scheduler {
         } catch (error) {
           this.logger?.warn?.('expireTask failed', { taskId: row.id, error: error.message });
         }
+      }
+    }
+    this._recoverExpiredLeases(this.now().getTime());
+  }
+
+  _recoverExpiredLeases(nowMs) {
+    const intervalMs = Math.min(1000, Math.max(50, Math.floor((this.config.queue.leaseSeconds * 1000) / 3)));
+    if (nowMs - this.lastExpiryCheck < intervalMs) return;
+    this.lastExpiryCheck = nowMs;
+    let recovery;
+    try {
+      recovery = this.service.recoverInterrupted({ workerId: null });
+    } catch (error) {
+      this.logger?.warn?.('lease recovery failed', { error: error.message });
+      return;
+    }
+    for (const taskId of recovery.taskIds ?? []) {
+      const entry = this.running.get(taskId);
+      if (entry && !entry.shutdown && !entry.deadlineExceeded) {
+        entry.controller.abort({ code: 'LEASE_LOST', message: 'Scheduler lease expired and the attempt is now unknown' });
       }
     }
   }
@@ -156,10 +182,30 @@ export class Scheduler {
     let before = null;
     if (this.config.verifyScope !== false) {
       try {
+        this.guard.assertScopeVerifiable(contract.workspace, contract.scope);
         before = this.guard.snapshot(contract.workspace, ['**']);
       } catch (error) {
         this.logger?.warn?.('pre-run workspace snapshot failed', { taskId: claim.task.id, error: error.message });
-        before = null;
+        try {
+          await this.service.submitAttemptResult(claim.task.id, attempt.id, {
+            status: 'failed',
+            error: {
+              code: 'SCOPE_SNAPSHOT_FAILED',
+              message: `Pre-run workspace snapshot failed: ${error.message}`,
+              details: { reason: error.message }
+            },
+            stopEvidence: {
+              confirmed: true,
+              source: 'not_dispatched',
+              at: this.now().toISOString(),
+              taskId: claim.task.id,
+              attemptId: attempt.id
+            }
+          });
+        } catch (submitError) {
+          this.logger?.error?.('could not record pre-run snapshot failure', { taskId: claim.task.id, error: submitError.message });
+        }
+        return;
       }
     }
 
@@ -183,27 +229,85 @@ export class Scheduler {
         stopEvidence: null
       };
     }
-    if (entry.shutdown) return;
+    if (result && typeof result === 'object' && this.reportAuth) {
+      const hasEnvelope = Object.prototype.hasOwnProperty.call(result, 'reportAuth')
+        && result.reportAuth !== undefined && result.reportAuth !== null;
+      if (hasEnvelope || this.reportAuth.requireEnvelope) {
+        try {
+          const verified = await this.reportAuth.authenticate(result, {
+            taskId: claim.task.id,
+            attemptId: attempt.id
+          });
+          result = verified.payload;
+        } catch (error) {
+          const reason = error?.code ?? 'REPORT_AUTH_FAILED';
+          this.logger?.warn?.('executor report authentication failed', { taskId: claim.task.id, attemptId: attempt.id, code: reason });
+          // An unauthenticated report is not allowed to release capacity or
+          // supply stop/usage evidence. Keep the attempt outcome unknown until
+          // an explicit, bound stop confirmation arrives.
+          result = {
+            status: 'unknown',
+            error: {
+              code: 'REPORT_AUTH_FAILED',
+              message: `Executor report authentication failed (${reason})`,
+              details: { reason }
+            },
+            stopEvidence: null
+          };
+        }
+      }
+    }
+    if (entry.shutdown) {
+      try {
+        await this.service.submitAttemptResult(claim.task.id, attempt.id, {
+          status: 'unknown',
+          error: { code: 'OUTCOME_UNKNOWN', message: 'Scheduler shut down before the final result was recorded' },
+          stopEvidence: result?.stopEvidence?.confirmed ? result.stopEvidence : null
+        });
+      } catch (error) {
+        if (!['INVALID_TRANSITION', 'STALE_ATTEMPT'].includes(error?.code)) {
+          this.logger?.error?.('could not record shutdown outcome', { taskId: claim.task.id, error: error.message });
+        }
+      }
+      return;
+    }
 
     if (before && this.config.verifyScope !== false) {
       try {
         const after = this.guard.snapshot(contract.workspace, ['**']);
         const diff = this.guard.diffSnapshots(before, after);
-        const violations = this.guard.changesOutsideScope(diff, contract.scope);
+        const fileViolations = this.guard.changesOutsideScope(diff, contract.scope);
+        const unsafeLinks = diff.unsafeLinks ?? [];
+        const skipped = diff.skippedChanged ?? [];
+        const violations = [...new Set([...fileViolations, ...unsafeLinks, ...skipped])];
         if (violations.length > 0) {
           result = {
             status: 'failed',
             error: {
               code: 'SCOPE_VIOLATION',
               message: 'Executor modified files outside the declared scope',
-              details: { paths: violations }
+              details: { paths: violations, unsafeLinks }
             },
             stopEvidence: result?.stopEvidence ?? null,
-            result: result?.result ?? null
+            result: result?.result ?? null,
+            ...(result?.usage !== undefined ? { usage: result.usage } : {}),
+            ...(result?.cost !== undefined ? { cost: result.cost } : {})
           };
         }
       } catch (error) {
         this.logger?.warn?.('post-run workspace snapshot failed', { taskId: claim.task.id, error: error.message });
+        result = {
+          status: 'failed',
+          error: {
+            code: 'SCOPE_SNAPSHOT_FAILED',
+            message: `Post-run workspace snapshot failed: ${error.message}`,
+            details: { reason: error.message }
+          },
+          stopEvidence: result?.stopEvidence ?? null,
+          result: null,
+          ...(result?.usage !== undefined ? { usage: result.usage } : {}),
+          ...(result?.cost !== undefined ? { cost: result.cost } : {})
+        };
       }
     }
 
@@ -211,7 +315,13 @@ export class Scheduler {
       try {
         const current = this.service.getTaskView(claim.task.id);
         if (!['accepted', 'cancelled', 'failed', 'expired'].includes(current.state)) {
-          this.service.expireTask(claim.task.id, { reason: 'deadline_exceeded' });
+          // A deadline aborts the worker, but it is not itself proof that the
+          // former execution stopped. Only bound evidence returned by this
+          // attempt may release the concurrency slot.
+          this.service.expireTask(claim.task.id, {
+            reason: 'deadline_exceeded',
+            stopEvidence: result?.stopEvidence?.confirmed ? result.stopEvidence : null
+          });
         }
       } catch (error) {
         this.logger?.warn?.('deadline finalization failed', { taskId: claim.task.id, error: error.message });
@@ -228,7 +338,13 @@ export class Scheduler {
       if (current.state === 'waiting_stop' && entry.cancelRequested) {
         const evidence = result.stopEvidence?.confirmed ? result.stopEvidence : entry.cancelResult?.stopEvidence;
         if (evidence?.confirmed) {
-          await this.service.confirmStop(claim.task.id, { attemptId: attempt.id, stopEvidence: evidence, result: result.status === 'completed' ? result.result : undefined });
+          await this.service.confirmStop(claim.task.id, {
+            attemptId: attempt.id,
+            stopEvidence: evidence,
+            result: result.status === 'completed' ? result.result : undefined,
+            usage: result.usage,
+            cost: result.cost
+          });
         } else {
           await this.service.submitAttemptResult(claim.task.id, attempt.id, { ...result, status: 'unknown', error: { code: 'OUTCOME_UNKNOWN', message: 'Cancellation did not produce confirmed stop evidence' } });
         }
@@ -237,7 +353,13 @@ export class Scheduler {
       if (result.status === 'completed' && !result.stopEvidence?.confirmed) {
         const cancelResult = await executor.cancel?.(context);
         if (cancelResult?.stopEvidence?.confirmed) {
-          await this.service.confirmStop(claim.task.id, { attemptId: attempt.id, stopEvidence: cancelResult.stopEvidence, result: result.result });
+          await this.service.confirmStop(claim.task.id, {
+            attemptId: attempt.id,
+            stopEvidence: cancelResult.stopEvidence,
+            result: result.result,
+            usage: result.usage,
+            cost: result.cost
+          });
           return;
         }
       }
@@ -253,7 +375,45 @@ export class Scheduler {
 
   async cancelTask(taskId, attemptId, reason = 'cancelled_by_user') {
     const entry = this.running.get(taskId);
-    if (!entry) return false;
+    if (!entry) {
+      // A task may be waiting_input, unknown after a crash/lease loss, or
+      // waiting_stop without a live runner in this process. Ask its executor
+      // to stop and only release capacity when that adapter returns evidence
+      // bound to this task/attempt/session.
+      let view;
+      try {
+        view = this.service.getTaskView(taskId);
+      } catch {
+        return false;
+      }
+      if (!['waiting_stop', 'unknown'].includes(view.state)) return false;
+      if (attemptId && view.currentAttempt?.id !== attemptId) return false;
+      const executor = this.executors.get(view.execution.executorId);
+      if (!executor || typeof executor.cancel !== 'function') return false;
+      try {
+        const cancelled = await executor.cancel({
+          task: view,
+          contract: view.contract,
+          attempt: view.currentAttempt,
+          workspace: view.workspace,
+          reason
+        });
+        const evidence = cancelled?.stopEvidence;
+        if (evidence?.confirmed) {
+          await this.service.confirmStop(taskId, {
+            attemptId: view.currentAttempt?.id ?? null,
+            stopEvidence: evidence,
+            ...(cancelled.usage !== undefined ? { usage: cancelled.usage } : {}),
+            ...(cancelled.cost !== undefined ? { cost: cancelled.cost } : {}),
+            actor: 'system'
+          });
+          return true;
+        }
+      } catch (error) {
+        this.logger?.warn?.('executor cancel request failed', { taskId, error: error.message });
+      }
+      return false;
+    }
     if (entry.cancelRequested) return true;
     entry.cancelRequested = true;
     entry.cancelReason = reason;

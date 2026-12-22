@@ -1,0 +1,26 @@
+{
+  "name": "wbx-gateway-dsh",
+  "version": "0.1.0",
+  "description": "DeepSeek Harness plugin that provides the wbx-gateway skill for operating a local WorkBuddy Executor gateway through MCP or CLI.",
+  "license": "MIT",
+  "type": "module",
+  "main": "./index.mjs",
+  "engines": {
+    "node": ">=22.13.0"
+  },
+  "exports": {
+    ".": "./index.mjs",
+    "./cordis.patch.yml": "./cordis.patch.yml",
+    "./package.json": "./package.json"
+  },
+  "files": [
+    "index.mjs",
+    "cordis.patch.yml",
+    "skill"
+  ],
+  "dsh": {
+    "bundle": {
+      "patch": "./cordis.patch.yml"
+    }
+  }
+}

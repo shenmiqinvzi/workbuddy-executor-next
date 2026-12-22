@@ -53,6 +53,7 @@ node scripts/benchmark.mjs 200
 - `p50/p95/p99`：对 200 个样本排序后的最近秩分位数（脚本使用 `floor((n-1)*q)`）。
 - `listTasksMs`：一次读取 500 上限的列表 API，不是分页 JSON 序列化或网络传输时间。
 - 未测量：并发创建（当前单 Node 事件循环 + SQLite `DatabaseSync` 同步调用）、真实执行器子进程、HTTP/SSE 吞吐、浏览器渲染、内存占用、数据库体积、任务清理/归档、磁盘满/锁等待等故障场景。
+- 本轮新增的旧接口兼容层（`src/compat`）、协作计划（`src/plans`）、资源观测与采集（`src/resources`）、独立语义审查（`src/core/reviewer.mjs`、`semantic-review-service.mjs`）以及 Codex/WorkBuddy/DSH 原生适配器（`src/executors/codex.mjs`、`workbuddy.mjs`、`dsh.mjs`）均不在该微基准内；这些路径的吞吐、内存和资源采集耗时仍需单独压测。
 
 ## 5. 工具链版本
 

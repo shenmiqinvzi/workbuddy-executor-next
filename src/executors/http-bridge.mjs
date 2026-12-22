@@ -1,5 +1,6 @@
 import { Executor } from './base.mjs';
 import { WbxError } from '../util.mjs';
+import { validateStopEvidence } from '../core/checks.mjs';
 
 export class HttpBridgeExecutor extends Executor {
   constructor(options) {
@@ -10,7 +11,26 @@ export class HttpBridgeExecutor extends Executor {
     this.endpoint = this.config.endpoint;
     this.cancelEndpoint = this.config.cancelEndpoint ?? null;
     this.quotaEndpoint = this.config.quotaEndpoint ?? null;
-    this.lastCancelEvidence = null;
+    this.inflight = new Map();
+  }
+
+  _inflightKey(contract, attempt) {
+    return `${contract.taskId}:${attempt.id}`;
+  }
+
+  _expectedSession(context) {
+    return context.attempt?.session_id ?? context.contract?.collaboration?.sessionId ?? null;
+  }
+
+  _validatedEvidence(evidence, context) {
+    const check = validateStopEvidence(evidence, 'http-bridge', {
+      now: Date.now(),
+      taskId: context.contract?.taskId ?? null,
+      attemptId: context.attempt?.id ?? null,
+      sessionId: this._expectedSession(context),
+      requireIdentity: true
+    });
+    return check.ok ? evidence : null;
   }
 
   _headers() {
@@ -62,6 +82,12 @@ export class HttpBridgeExecutor extends Executor {
     if (!json || typeof json !== 'object') {
       return { status: 'unknown', error: { code: 'BRIDGE_PROTOCOL_ERROR', message: 'Bridge returned a non-object response' }, stopEvidence: null };
     }
+    // Authenticated reports cover every field except `reportAuth`. Keep the
+    // signed object byte-for-byte equivalent at the JSON level so the scheduler
+    // can verify the envelope instead of verifying a rewritten report.
+    if (Object.prototype.hasOwnProperty.call(json, 'reportAuth') && json.reportAuth !== undefined && json.reportAuth !== null) {
+      return json;
+    }
     const status = ['completed', 'failed', 'cancelled', 'waiting_input', 'unknown'].includes(json.status) ? json.status : 'unknown';
     return {
       status,
@@ -87,6 +113,9 @@ export class HttpBridgeExecutor extends Executor {
   async _request(context, { resumed, input }) {
     const { contract, attempt, signal } = context;
     const body = this._contextBody(contract, attempt, { resumed, input });
+    const key = this._inflightKey(contract, attempt);
+    const entry = { cancelEvidence: null };
+    this.inflight.set(key, entry);
     try {
       const { response, json, text } = await this._post(this.endpoint, body, signal, this.config.timeoutSeconds ?? contract.timeoutSeconds);
       if (!response.ok) {
@@ -97,7 +126,7 @@ export class HttpBridgeExecutor extends Executor {
         return {
           status: 'failed',
           error,
-          stopEvidence: { confirmed: true, source: 'not_dispatched', at: new Date().toISOString() },
+          stopEvidence: { confirmed: true, source: 'not_dispatched', at: new Date().toISOString(), taskId: contract.taskId, attemptId: attempt.id },
           details: { httpStatus: response.status, body: text.slice(0, 1000) }
         };
       }
@@ -107,17 +136,23 @@ export class HttpBridgeExecutor extends Executor {
       return this._normalize(json);
     } catch (error) {
       if (signal?.aborted) {
-        return { status: 'cancelled', error: { code: signal.reason?.code ?? 'CANCELLED', message: 'Bridge request aborted by the scheduler' }, stopEvidence: this.lastCancelEvidence };
+        return {
+          status: 'cancelled',
+          error: { code: signal.reason?.code ?? 'CANCELLED', message: 'Bridge request aborted by the scheduler' },
+          stopEvidence: entry.cancelEvidence
+        };
       }
       if (error?.name === 'TimeoutError') {
         return { status: 'unknown', error: { code: 'OUTCOME_UNKNOWN', message: 'Bridge request timed out; remote side effects are unknown' }, stopEvidence: null };
       }
-      return { status: 'failed', error: { code: 'EXECUTOR_UNAVAILABLE', message: `Bridge request failed: ${error.message}` }, stopEvidence: { confirmed: true, source: 'not_dispatched', at: new Date().toISOString() } };
+      return { status: 'failed', error: { code: 'EXECUTOR_UNAVAILABLE', message: `Bridge request failed: ${error.message}` }, stopEvidence: { confirmed: true, source: 'not_dispatched', at: new Date().toISOString(), taskId: contract.taskId, attemptId: attempt.id } };
+    } finally {
+      if (this.inflight.get(key) === entry) this.inflight.delete(key);
     }
   }
 
   async cancel(context) {
-    if (!this.cancelEndpoint) return { stopEvidence: null, note: 'No cancel endpoint is configured; remote stop is unconfirmed.' };
+    if (!this.cancelEndpoint) return { confirmed: false, stopEvidence: null, note: 'No cancel endpoint is configured; remote stop is unconfirmed.' };
     try {
       const { response, json } = await this._post(
         this.cancelEndpoint,
@@ -126,12 +161,18 @@ export class HttpBridgeExecutor extends Executor {
         10
       );
       if (!response.ok || !json?.stopEvidence) {
-        return { stopEvidence: null, note: `Bridge cancel returned HTTP ${response.status} without stop evidence.` };
+        return { confirmed: false, stopEvidence: null, note: `Bridge cancel returned HTTP ${response.status} without stop evidence.` };
       }
-      this.lastCancelEvidence = json.stopEvidence;
-      return { stopEvidence: json.stopEvidence };
+      const evidence = this._validatedEvidence(json.stopEvidence, context);
+      if (!evidence) {
+        return { confirmed: false, stopEvidence: null, note: 'Bridge cancel returned stop evidence that does not match this task execution.' };
+      }
+      const key = this._inflightKey(context.contract, context.attempt);
+      const entry = this.inflight.get(key);
+      if (entry) entry.cancelEvidence = evidence;
+      return { confirmed: true, stopEvidence: evidence };
     } catch (error) {
-      return { stopEvidence: null, note: `Bridge cancel failed: ${error.message}` };
+      return { confirmed: false, stopEvidence: null, note: `Bridge cancel failed: ${error.message}` };
     }
   }
 

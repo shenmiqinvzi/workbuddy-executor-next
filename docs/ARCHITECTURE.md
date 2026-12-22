@@ -6,9 +6,9 @@
 
 - **控制面**：Node.js 服务负责契约校验、持久状态机、调度、行为约束、检查、审查、HTTP/MCP/CLI 入口与 Web 工作台；
 - **执行面**：local / CLI 子进程 / HTTP Bridge 执行器，只接收一次 attempt 的输入并返回结构化结果；
-- **客户端**：Web 工作台、Windows WinForms 工作台、MCP 客户端、命令行与未来 SDK。
+- **客户端**：Web 工作台、Windows WinForms 工作台、MCP 客户端、命令行、旧接口兼容 JS 客户端（`AgentHubClient`）。
 
-默认单机部署、回环监听、SQLite 持久化，无运行时 npm 依赖。所有代码为独立实现；兼容需求来自公开文档与任务书，不复制旧项目源码。
+默认单机部署、回环监听、SQLite 持久化（数据文件 `tasks.sqlite`），无运行时 npm 依赖。所有代码为独立实现；兼容需求来自公开文档与任务书，不复制旧项目源码。旧 `/v1` 路由、旧 MCP 工具与 JS 客户端是共享控制面的兼容适配层，不代表全量旧系统行为已经复现。
 
 ## 2. 逻辑架构
 
@@ -19,12 +19,14 @@ flowchart TB
     WEB["Web 工作台 (HTML/CSS/JS)"]
     DESK["Windows 桌面客户端 (.NET WinForms)"]
     MCPC["MCP 客户端"]
-  end
-  subgraph Host["Gateway 进程"]
-    HTTP["HTTP/SSE Server"]
-    MCPS["MCP stdio Server"]
+    LEGACY["旧 /v1 客户端 / JS SDK"]
     CLI --> RUNTIME
+    HTTP --> COMPAT["/v1 兼容路由"]
+    COMPAT --> SVC
     HTTP --> SVC["TaskService 控制面"]
+    HTTP --> PLANS["Plans 服务"]
+    HTTP --> RES["Resources 服务"]
+    HTTP --> SEM["SemanticReviewService"]
     MCPS --> SVC
     SVC --> SCHED["Scheduler"]
     SVC --> GUARD["WorkspaceGuard"]
@@ -34,32 +36,45 @@ flowchart TB
     EXEC --> LOCAL["LocalDemoExecutor"]
     EXEC --> PROC["ProcessExecutor"]
     EXEC --> BRIDGE["HttpBridgeExecutor"]
+    EXEC --> NATIVE["Codex / WorkBuddy / DSH 适配器"]
+    SEM --> REVIEWER["独立语义审查者"]
     SVC --> LOG["Structured Logger"]
   end
   WEB --> HTTP
   DESK --> HTTP
+  LEGACY --> COMPAT
   MCPC <--> MCPS
   LOG --> FILES[("Log File")]
   PROC --> CHILD["外部 CLI / 模型服务"]
   BRIDGE --> REMOTE["兼容 HTTP Bridge"]
+  NATIVE --> HOST["外部 CLI / 本地适配端点"]
+  RES --> OBS["配额/额度/容量观测（可选）"]
+  REVIEWER --> RCHILD["审查命令 / 独立适配器"]
 ```
 
 ## 3. 模块划分
 
 | 层 | 模块 | 职责 |
 | --- | --- | --- |
-| 入口 | `bin/wbx.mjs`, `src/cli.mjs` | 命令解析、init/serve/workbench/mcp/doctor/任务操作、确认门 |
-| 运行时 | `src/runtime.mjs` | 配置加载、实例锁、数据库/guard/executor/scheduler/service 组装与关闭 |
-| 配置 | `src/config.mjs` | 默认值、合并、校验、模型目录与价格语义、选择策略 |
+| 入口 | `bin/wbx.mjs`, `src/cli.mjs` | 命令解析、init/serve/workbench/mcp/doctor/任务、计划、资源、协作操作与确认门 |
+| 运行时 | `src/runtime.mjs` | 配置加载、实例锁、数据库/guard/executor/scheduler/service、plans、resources、recovery、semantic reviewer、reportAuth 组装与关闭；只读模式不启动调度器/恢复/自动采集 |
+| 配置 | `src/config.mjs` | 默认值、合并、校验、原生适配器与 reviewer 配置、模型目录与价格/策略语义 |
 | 核心 | `src/core/contract.mjs` | 任务契约规范化、哈希、完整性校验 |
 | 核心 | `src/core/task-service.mjs` | 状态机、幂等操作、attempt、审查/验收、恢复、事件 |
 | 核心 | `src/core/scheduler.mjs` | 并发槽位、取队列、租约、取消、截止、等待空闲 |
 | 核心 | `src/core/workspace.mjs` | 路径安全、根目录约束、快照、差异/作用域 |
 | 核心 | `src/core/checks.mjs`, `quota.mjs` | 命令检查与停止证据校验；额度聚合 |
-| 执行 | `src/executors/*` | local、子进程、HTTP Bridge 适配；统一 run/cancel/quota 接口 |
-| 持久化 | `src/db/database.mjs` | SQLite 打开/迁移、同步查询接口、事务、关闭 |
-| 接口 | `src/gateway/http-server.mjs`, `mcp.mjs` | REST/SSE、鉴权、静态资源、stdio JSON-RPC 工具 |
-| 前端 | `src/web/*`, `desktop/*` | 浏览器管理台与 WinForms 客户端（均调用同一 HTTP API） |
+| 核心 | `src/core/reviewer.mjs`, `semantic-review-service.mjs` | 独立语义审查者协议校验与执行；把审查结果写入不可变审查记录并关联验收证据；命令检查结果不具独立性 |
+| 核心 | `src/core/report-auth.mjs` | 可选 `wbx-report/1` HMAC 报告信封：canonical payload digest、keyId、时间窗、nonce 重放与 task/attempt 绑定；严格模式验证失败由调度器转为 `unknown` 且不释放容量 |
+| 恢复 | `src/recovery/*` | 操作级恢复记录、观察/对账/显式关闭、幂等与乐观版本、审计；未知任务不伪造关闭 |
+| 执行 | `src/executors/*` | local、子进程、HTTP Bridge 与 `codex` / `workbuddy` / `dsh` 原生命令/端点适配器；统一 run/cancel/quota 接口与各类型停止证据规则 |
+| 计划 | `src/plans/{routes,service}.mjs` | 协作计划 revision、预览、单次确认、步骤推进、依赖阻塞与取消；manual/recommended/automatic 路由、候选校验、显式应用与策略失败关闭；独立 `/workbench/v1/collaboration/plans` 命名空间 |
+| 资源 | `src/resources/*` | 配额/额度/容量/快照/错误读取与采集；脱敏、来源校验、TTL、失败保留 last-known、硬成本上限能力门；任务级用量归因、配额准入引用与调用方账单对账输入（未知保持 null、币种隔离） |
+| 兼容 | `src/compat/{router,legacy-service,mapping,client,mcp-tools,schema}.mjs` | 旧 `/v1` HTTP、旧 MCP 工具与 JS 客户端映射到共享 `TaskService`/SQLite；无安全映射的宿主工具显式报 `UNSUPPORTED_LEGACY_TOOL` |
+| 持久化 | `src/db/database.mjs` | SQLite 打开/迁移、同步查询接口、事务、关闭；运行时数据文件 `tasks.sqlite` |
+| 接口 | `src/gateway/{http-server,mcp}.mjs` | `/workbench/v1` REST/SSE、鉴权、Host/Origin 白名单、静态资源、新资源/计划/语义审查/恢复端点、可选严格只读模式与回环会话限制、stdio JSON-RPC 工具 |
+| 前端 | `src/web/*`, `desktop/*` | 浏览器管理台与 WinForms 客户端（均调用同一 HTTP API；桌面端约 2 秒定时轮询刷新，非 SSE） |
+| 安装与发布 | `scripts/{install,migrate,package,upgrade,skills,mcp}/` | 配置初始化/升级/备份恢复、SQLite 备份、MCP 配置合并、服务注册规划、发布清单、受管 Skill 安装/卸载/备份/恢复/回滚 |
 | 辅助 | `src/util.mjs`, `logger.mjs`, `doctor.mjs` | 错误类型、ID/哈希、脱敏、JSON、日志、健康检查 |
 
 ## 4. 关键设计决策
@@ -71,8 +86,10 @@ flowchart TB
 | 任务契约哈希 + 操作幂等表 | 保证重试安全与“同 operationId 不可更换载荷” | 契约需可规范化 |
 | 明确模型选择/确认门 | 避免默认昂贵模型、未知价格当免费；符合任务书要求 | 自动化调用方必须显式提交选择并确认 |
 | 执行前/后快照与作用域校验 | 防护越界写入与路径穿越 | 大型工作空间快照有 I/O 成本，可配置忽略项 |
-| 本地检查生成独立审查 | 审查者与实现者分离；验收依赖最新审查与检查 | 当前自动审查仅检查命令，无 LLM 语义审查 |
-| HTTP + SSE + MCP 双入口 | 浏览器/桌面与 Agent 共享控制面 | 两套协议需分别鉴权/校验；MCP 仅本地 stdio |
+| 命令检查生成 `system:command-checks` 审查；独立语义审查由显式配置的命令/适配器执行 | 审查者与实现者分离；验收依赖最新 attempt 的独立审查与当前输入检查 | 外部审查者缺失或输出/证据不合格时失败关闭；真实外部模型审查效果尚未做 E2E |
+| HTTP + SSE + MCP + CLI + 兼容层 | 浏览器/桌面/Agent 与旧客户端共享控制面 | 各协议需分别鉴权与校验；MCP 仅本地 stdio；兼容层只覆盖已映射行为 |
+| 计划与资源独立服务/表 | 协作计划有单次确认和推进审计；资源只读查询不产生写副作用，采集与失败状态可追踪 | 引入更多状态表与后台周期；默认关闭资源采集，真实外部配额端点未验证 |
+| 桌面端定时 HTTP 轮询刷新 | 不依赖 SSE，连接失败可退避并重试 | 有固定刷新延迟与请求开销；不是服务端推送 |
 
 ## 5. 任务状态机
 
@@ -123,6 +140,7 @@ stateDiagram-v2
 sequenceDiagram
   participant U as 用户/客户端
   participant S as TaskService
+  participant SEM as SemanticReviewService
   participant Q as Scheduler
   participant E as Executor
   participant G as WorkspaceGuard
@@ -143,9 +161,15 @@ sequenceDiagram
   else failed/cancelled/unknown
     S->>S: 按策略重试或进入终态/unknown
   end
+  opt 配置了独立语义审查者并由调用方触发
+    U->>S: semantic review（绑定 expectedRevision/attempt）
+    S->>SEM: 独立语义审查（与 worker 执行器不同）
+    SEM-->>S: 结构化 verdict + 证据哈希（异常失败关闭）
+    S->>S: 追加独立审查记录（不修改 attempt）
+  end
   S-->>U: 事件/SSE
   U->>S: accept(expectedRevision, expectedAttemptId)
-  S->>S: 验证最新 revision/attempt、审查 verdict 与检查通过
+  S->>S: 验证最新 revision/attempt、最新独立审查 verdict、检查通过且输入未变
   S-->>U: task(accepted)
 ```
 
@@ -166,7 +190,8 @@ sequenceDiagram
 5. **输入校验**：手写 schema/断言；不信任外部 JSON、事件和审查字段；输出脱敏与截断。
 6. **权限边界**：操作幂等检查绑定 `operationId + kind + taskId + 请求哈希`；非法状态转换拒绝。
 7. **静态资源**：Web 资源仅从内置目录服务；不执行用户上传脚本；前端对所有服务端字符串进行 HTML 转义。
-8. **桌面端**：验证 URL 协议为 http/https；本地存储仅保存连接与 token；SSE 断线后可重连。
+8. **桌面端**：验证 URL 协议为 http/https；本地存储仅保存连接与 token；桌面协议层无 SSE 自动刷新，使用约 2 秒定时 HTTP 轮询并在失败时退避。真实桌面端与真实网关进程的完整 E2E 仍未列为已验收。
+9. **兼容层与新增能力**：旧 `/v1`、旧 MCP 工具与 JS 客户端共享 `TaskService`/SQLite 状态；不能保守映射到原生宿主行为的旧工具返回 `UNSUPPORTED_LEGACY_TOOL`。协作计划确认密钥不出现在读接口，计划确认一次性且绑定 revision；资源观测只在显式启用后周期采集，读取不落库，凭据脱敏，来源只允许回环或配置端点，未知值保持未知。真实 Codex/WorkBuddy/DSH 宿主、第二台物理机和外部审查服务的 E2E 仍标记为 BLOCKED/未验证。
 
 ## 7. 错误处理与可观测性
 
@@ -187,16 +212,23 @@ sequenceDiagram
 ```text
 bin/wbx.mjs                  CLI 入口
 src/{config,util,logger,runtime,doctor,cli}.mjs
-src/core/{contract,task-service,scheduler,workspace,checks,quota}.mjs
+src/core/{contract,task-service,scheduler,workspace,checks,quota,reviewer,semantic-review-service,report-auth}.mjs
+src/compat/{router,legacy-service,mapping,client,mcp-tools,schema,legacy-check}.mjs
+src/plans/{routes,service}.mjs
+src/resources/{index,service,monitor,schema,normalize,sanitize,pricing,usage}.mjs
+src/recovery/*.mjs
+src/executors/{index,base,local,process,http-bridge,codex,workbuddy,dsh,native-common}.mjs
 src/db/database.mjs
-src/executors/{index,base,local,process,http-bridge}.mjs
 src/gateway/{http-server,mcp}.mjs
 src/web/{index.html,styles.css,app.js,favicon.svg}
 desktop/WorkBuddyNext.Desktop.csproj              WinForms 客户端项目
-desktop/WorkBuddyNext.Desktop.Tests/              控制台协议测试项目
-test/*.test.mjs                               Node 测试（32 项）
-docs/*                                        设计、测试、报告
-scripts/*                                     审计、许可证清单、微基准
+desktop/WorkBuddyNext.Desktop.Tests/              协议层测试项目
+test/*.test.mjs                                   Node 单元/集成测试
+test/acceptance/*.test.mjs                        Node 验收测试（含真实环境跳过项）
+scripts/*                                         审计、许可证清单、微基准与安装/配置/备份/MCP/Skill/发布脚本
+docs/*                                            设计、测试、报告与审计文档
 ```
+
+Node 自动化测试最终数字与跳过原因以完整的 `docs/reports/npm-test-full.txt` 为准（当前为 226 项、224 pass、2 skip、0 fail）；测试结果不等于全部真实 WorkBuddy/DSH 环境验证，真实 Codex 仅有一次本机文件任务闭环。
 
 完整接口见 [INTERFACE.md](INTERFACE.md)，数据库表见 [DATABASE.md](DATABASE.md)。

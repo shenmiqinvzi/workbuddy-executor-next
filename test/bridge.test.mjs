@@ -44,7 +44,14 @@ test('HTTP bridge completes a task, reports quota, and maps protocol errors', as
       res.end(JSON.stringify({
         status: 'completed',
         result: { summary: 'bridge completed', sessionId: 'session-1' },
-        stopEvidence: { confirmed: true, source: 'native_idle', at: new Date().toISOString() },
+        stopEvidence: {
+          confirmed: true,
+          source: 'native_idle',
+          at: new Date().toISOString(),
+          taskId: body?.taskId,
+          attemptId: body?.attemptId,
+          sessionId: 'session-1'
+        },
         sessionId: 'session-1'
       }));
       return;

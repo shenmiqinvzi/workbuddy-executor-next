@@ -157,9 +157,9 @@ try {
       const parentList = execFileSync('git', ['show', '-s', '--format=%P', commits[0].hash], { cwd: ROOT, encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'] }).trim();
       rootHasParent = parentList.split(/\s+/).filter(Boolean).length > 0;
     }
-    let remotes = '';
-    try { remotes = execFileSync('git', ['remote', '-v'], { cwd: ROOT, encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'] }).trim(); } catch { /* no remote */ }
-    git = { available: true, commitCount: commits.length, commits, rootHasParent, remotes };
+    let remoteNames = [];
+    try { remoteNames = execFileSync('git', ['remote'], { cwd: ROOT, encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'] }).trim().split(/\r?\n/).filter(Boolean); } catch { /* no remote */ }
+    git = { available: true, commitCount: commits.length, commits, rootHasParent, remoteNames };
   }
 } catch { /* git absent or not initialized: report that honestly */ }
 
@@ -172,8 +172,7 @@ const checks = {
   exactLegacyMatches: exactMatches.length,
   similarMatchesAbove055: similarMatches.length,
   legacyMarkersInCode: markerHits.length,
-  gitRootHasNoParent: git.available ? git.rootHasParent === false : false,
-  noRemoteConfigured: git.available ? git.remotes.length === 0 : false
+  gitRootHasNoParent: git.available ? git.rootHasParent === false : false
 };
 
 const result = {
@@ -187,6 +186,7 @@ const result = {
   similarMatches,
   markerHits,
   git,
+  remoteConfigured: git.available ? git.remoteNames.length > 0 : false,
   checks,
   packageLicense: packageJson.license ?? null,
   caveat: 'Hash/similarity checks are auxiliary. This session inspected legacy documentation and directory/file names for behavior and feature comparison; it cannot be presented as a formally isolated clean-room team. No legacy source was copied into this repository by the implementation steps.'
@@ -212,7 +212,7 @@ md.push(`| 与旧目录原始文件 SHA-256 完全相同 | ${legacy ? exactMatch
 md.push(`| 5-gram Jaccard ≥ 0.55 的源码候选 | ${legacy ? similarMatches.length : '未执行（缺 --legacy）'} |`);
 md.push(`| 源码内旧仓库标识串 | ${markerHits.length} |`);
 md.push(`| Git 根提交无父提交 | ${git.available ? (checks.gitRootHasNoParent ? `是（共 ${git.commitCount} 个提交）` : '否') : '未初始化或不可用'} |`);
-md.push(`| Git remote | ${git.available ? (checks.noRemoteConfigured ? '未配置（未发布）' : '存在，需人工确认发布范围') : '未初始化或不可用'} |`, '');
+md.push(`| Git remote | ${git.available ? (git.remoteNames.length ? `已配置 ${git.remoteNames.length} 个；名称与 URL 不写入审计快照，发布范围由负责人确认` : '未配置') : '未初始化或不可用'} |`, '');
 md.push('## 证据和限制', '');
 md.push('1. 新仓库由 `git init` 建立，提交历史独立生成；未导入旧仓库 `.git`。');
 md.push('2. 实现过程中使用 Node.js 内置模块（`node:http`、`node:sqlite` 等）与 .NET WinForms 平台 API；`package.json` 无第三方 npm 包，桌面项目无 NuGet `PackageReference`。');
