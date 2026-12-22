@@ -60,6 +60,7 @@
 
 - 在项目根（`workbuddy-executor-next` 的独立目录）执行 `git init -b main`；确认 `tmp-*`、构建产物、数据库等已被 `.gitignore` 排除。
 - 创建根提交 `e0b180b6fe37a087a079fbbb991be7760e59c319`：`feat: 独立重建 workbuddy-executor-next 0.1.0 基线`，共 68 个文件、11654 行新增。
+- 在文档与审计脚本修复完成后创建复核提交 `3a3f2f18fbfca13af2cfa29b3927ddec327d760b`：`docs(evidence): 完善毕业设计材料与可复现审计报告`。
 - 未配置 remote、未推送、未发布。
 
 ### 阶段 7：文档与毕业设计材料
@@ -68,11 +69,14 @@
 - 记录真实边界：旧平台原生 WorkBuddy 队列/LaunchAgent、DeepSeek 插件、DSH 完整编排、真实外部 CLI 联调、自动审查策略、TLS/RBAC/速率限制、归档与多实例等未实现或未验证。
 - 纠正不准确表述：测试报告从“不含 mock”改为“未用 mock 成功结果替代核心路径”；桌面端说明为协议层测试，不是 WinForms 交互自动化；DB 令牌配置相对 `dataDir`；部署说明的 doctor 检查范围与桌面测试构建分离。
 
-### 阶段 8：最终复核（执行中，完成后以最终提交与报告为准）
+### 阶段 8：最终复核（截至 `3a3f2f18fbfca13af2cfa29b3927ddec327d760b`）
 
-- 修复来源审计脚本统计问题后重跑：`npm run audit:legacy` 返回 `ok: true`。
-- 重跑 `npm test`：32/32 pass；`npm run test:desktop`：7/7 pass 并保存输出；重跑性能微基准并更新 `docs/PERFORMANCE.md` 与 `docs/THESIS.md` 数字。
-- 仍需完成：将本次文档、审计脚本修复和新报告提交到 Git；再重跑一次审计/许可证/测试以确认提交后状态；最终汇报中给出提交哈希与准确未解决事项。
+- 修复来源审计脚本统计与展示问题后重跑：`npm run audit:legacy` 返回 `ok: true`，8 项检查均通过（`packageLicenseApache2`、`zeroNpmDependencies`、`noSymlinksInProject`、`gitRootHasNoParent`、`noRemoteConfigured` 为 true；精确匹配、相似候选、旧标识均为 0）。审计报告在复核提交后生成，记录项目文件 72 个、源码类文件 45 个、Git 提交 2 个，结果以 `docs/reports/provenance-audit.json` 为准；生成时尚未包含其后的报告快照提交，属正常时点差异。
+- `npm run licenses` 返回 `ok: true`，npm 包 0、NuGet 包 0（`docs/reports/third-party-licenses.*`）。
+- `npm test`：32/32 通过，原始输出保存于 `docs/reports/npm-test.txt`（本次 `duration_ms 34947.7185`，机器负载会影响耗时）；`npm run test:desktop`：7/7 通过（`docs/reports/desktop-test.txt`）；`dotnet build desktop/WorkBuddyNext.Desktop.csproj -c Release`：0 警告、0 错误。
+- 修正 `scripts/benchmark.mjs` 自动写入 JSON 报告后重跑：200 次本地创建 p50 3.7262 ms、p95 5.8221 ms、p99 16.7555 ms、mean 4.1310 ms；`listTasks` 85.6277 ms（210 条），见 `docs/reports/benchmark-200.json`。
+- 文档清理本机绝对路径；文档相对链接检查 36 条无失效；测试报告与工程日志只引用实际保存的证据。
+- 交付状态：源码、自动化测试、桌面客户端与协议测试、文档/毕设材料、审计脚本、真实 Git 提交均已就绪；未验证/未实现事项保留在功能对照表、项目报告与本文末尾。最终报告快照将包含本轮报告刷新结果；审计快照对应的代码/文档复核基线为 `3a3f2f18fbfca13af2cfa29b3927ddec327d760b`。
 
 ## 当前未解决与后续事项
 

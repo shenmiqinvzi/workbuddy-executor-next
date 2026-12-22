@@ -1,5 +1,5 @@
 {
-  "generatedAt": "2026-12-22T05:21:28.990Z",
+  "generatedAt": "2026-12-22T05:25:29.638Z",
   "scope": "engineering provenance evidence; not a legal opinion or a clean-room certification",
   "root": ".",
   "legacy": {
@@ -228,19 +228,24 @@
       "gateway/node_modules"
     ]
   },
-  "projectFileCount": 73,
+  "projectFileCount": 72,
   "projectSourceFileCount": 45,
   "exactMatches": [],
   "similarMatches": [],
   "markerHits": [],
   "git": {
     "available": true,
-    "commitCount": 1,
+    "commitCount": 2,
     "commits": [
       {
         "hash": "e0b180b6fe37a087a079fbbb991be7760e59c319",
         "date": "2026-12-22T13:15:41+08:00",
         "subject": "feat: 独立重建 workbuddy-executor-next 0.1.0 基线"
+      },
+      {
+        "hash": "3a3f2f18fbfca13af2cfa29b3927ddec327d760b",
+        "date": "2026-12-22T13:25:17+08:00",
+        "subject": "docs(evidence): 完善毕业设计材料与可复现审计报告"
       }
     ],
     "rootHasParent": false,
