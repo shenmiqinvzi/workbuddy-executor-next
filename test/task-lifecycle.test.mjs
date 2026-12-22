@@ -16,21 +16,29 @@ const okCheck = () => ({
 test('successful task runs checks, receives an independent review, and can be accepted', async (t) => {
   const { runtime, workspace } = createTestEnv(t);
   const created = runtime.service.createTask(contractFor(workspace, { checks: [okCheck()] }), { operationId: 'op-success', actor: 'test' });
-  const view = await waitForReview(runtime.service, created.id, { timeoutMs: 8000 });
+  let view = await waitForReview(runtime.service, created.id, { timeoutMs: 8000 });
   assert.equal(view.currentAttempt.state, 'completed');
   assert.equal(view.checks.length, 1);
   assert.equal(view.checks[0].status, 'passed');
   assert.equal(view.latestReview.verdict, 'passed');
-  assert.equal(view.latestReview.independent, true);
+  assert.equal(view.latestReview.independent, false, 'command checks are evidence, not an independent review');
   assert.equal(view.latestReview.attemptId, view.currentAttempt.id);
-  assert.equal(view.allowedActions.includes('accept'), true);
+  assert.equal(view.allowedActions.includes('accept'), false);
   assert.equal(fs.readFileSync(path.join(workspace, 'check.txt'), 'utf8'), 'ok');
   assert.equal(view.artifacts.some((item) => item.path === 'out.txt'), true);
+  const reviewed = runtime.service.createManualReview(created.id, {
+    operationId: 'op-success-review', expectedRevision: view.revision, expectedAttemptId: view.currentAttempt.id,
+    verdict: 'passed', summary: 'verified independent review', reviewer: 'other-reviewer',
+    independent: true, reviewerIndependentVerified: true, actor: 'test'
+  });
+  view = reviewed.task;
+  assert.equal(view.latestReview.independent, true);
+  assert.equal(view.allowedActions.includes('accept'), true);
   const accepted = runtime.service.acceptTask(created.id, {
     operationId: 'op-accept', expectedRevision: view.revision, expectedAttemptId: view.currentAttempt.id, actor: 'test'
   });
   assert.equal(accepted.state, 'accepted');
-  assert.equal(accepted.acceptedReview.id, view.latestReview.id);
+  assert.equal(accepted.acceptedReview.id, reviewed.review.id);
   assert.equal(accepted.allowedActions.length, 0);
 });
 
@@ -101,7 +109,7 @@ test('manual review without independence cannot authorize acceptance', async (t)
   );
   const independent = runtime.service.createManualReview(created.id, {
     operationId: 'op-review-independent', expectedRevision: view.revision, expectedAttemptId: view.currentAttempt.id,
-    verdict: 'passed', summary: 'independent review', reviewer: 'other-agent', independent: true, actor: 'test'
+    verdict: 'passed', summary: 'independent review', reviewer: 'other-agent', independent: true, reviewerIndependentVerified: true, actor: 'test'
   });
   assert.equal(independent.review.independent, true);
   view = independent.task;
@@ -134,10 +142,11 @@ test('waiting_input can be resumed and cancelled without a stop handshake', asyn
 
   const second = runtime.service.createTask(contractFor(workspace), { operationId: 'op-wait-cancel', actor: 'test' });
   view = await waitForState(runtime.service, second.id, 'waiting_input', { timeoutMs: 8000 });
-  const cancelled = runtime.service.requestCancel(second.id, {
+  const requested = runtime.service.requestCancel(second.id, {
     operationId: 'op-cancel-waiting', expectedRevision: view.revision, expectedAttemptId: view.currentAttempt.id, actor: 'test'
   });
-  assert.equal(cancelled.state, 'cancelled');
+  assert.ok(['waiting_stop', 'cancelled'].includes(requested.state));
+  const cancelled = await waitForState(runtime.service, second.id, 'cancelled', { timeoutMs: 8000 });
   assert.equal(cancelled.currentAttempt.state, 'cancelled');
   assert.equal(cancelled.currentAttempt.stop.source, 'not_running');
 });

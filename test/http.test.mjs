@@ -1,7 +1,8 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import http from 'node:http';
 import { createTestEnv, contractFor, waitForReview } from './helpers.mjs';
-import { createHttpApp } from '../src/gateway/http-server.mjs';
+import { createHttpApp, hostHeaderAllowed } from '../src/gateway/http-server.mjs';
 
 test('HTTP gateway enforces auth, serves the workbench, and completes a task over the API', async (t) => {
   const { runtime, workspace } = createTestEnv(t);
@@ -86,4 +87,58 @@ test('HTTP SSE stream emits a hello event and task events', async (t) => {
   assert.match(text, /event: hello/);
   controller.abort();
   await reader.cancel().catch(() => {});
+});
+
+test('HTTP gateway rejects an untrusted Host before issuing a local session or reaching legacy routes', async (t) => {
+  const { runtime } = createTestEnv(t);
+  const app = createHttpApp(runtime);
+  const url = new URL(await app.listen());
+  t.after(() => app.close());
+
+  const rawRequest = (requestPath, host) => new Promise((resolve, reject) => {
+    const request = http.request({
+      hostname: url.hostname,
+      port: Number(url.port),
+      path: requestPath,
+      method: 'GET',
+      headers: { Host: host, Origin: `http://${host}` }
+    }, (response) => {
+      const chunks = [];
+      response.on('data', (chunk) => chunks.push(chunk));
+      response.on('end', () => resolve({
+        status: response.statusCode,
+        headers: response.headers,
+        body: Buffer.concat(chunks).toString('utf8')
+      }));
+    });
+    request.on('error', reject);
+    request.end();
+  });
+
+  const host = `attacker.example:${url.port}`;
+  for (const requestPath of ['/', '/v1/health']) {
+    const raw = await rawRequest(requestPath, host);
+    assert.equal(raw.status, 403);
+    assert.equal(raw.headers['set-cookie'], undefined, 'a rejected Host must never receive a session cookie');
+    assert.equal(JSON.parse(raw.body).error.code, 'FORBIDDEN');
+  }
+});
+
+test('Host validation binds loopback names to the local socket and accepts explicit LAN aliases', () => {
+  const wildcardLan = { configuredHost: '0.0.0.0', localAddress: '192.0.2.10', allowedHosts: [] };
+  assert.equal(hostHeaderAllowed('127.0.0.1:18765', wildcardLan), false, 'remote client cannot claim loopback');
+  assert.equal(hostHeaderAllowed('localhost:18765', wildcardLan), false);
+  assert.equal(hostHeaderAllowed('192.0.2.10:18765', wildcardLan), true);
+  assert.equal(hostHeaderAllowed('127.0.0.1:18765', {
+    configuredHost: '0.0.0.0', localAddress: '127.0.0.1', allowedHosts: []
+  }), true, 'a real loopback connection may use a loopback name');
+  assert.equal(hostHeaderAllowed('localhost:18765', {
+    configuredHost: '127.0.0.1', localAddress: '::ffff:127.0.0.1', allowedHosts: []
+  }), true);
+  assert.equal(hostHeaderAllowed('[::1]:18765', {
+    configuredHost: '::1', localAddress: '::1', allowedHosts: []
+  }), true);
+  assert.equal(hostHeaderAllowed('gateway.internal:18765', {
+    configuredHost: '0.0.0.0', localAddress: '192.0.2.10', allowedHosts: ['gateway.internal:18765']
+  }), true, 'explicit operator aliases remain available');
 });
