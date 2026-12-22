@@ -1,0 +1,13 @@
+{
+  "mcpServers": {
+    "workbuddy-executor-next": {
+      "command": "node",
+      "args": [
+        "<WBX_ROOT>/bin/wbx.mjs",
+        "mcp",
+        "--config",
+        "<WBX_CONFIG>"
+      ]
+    }
+  }
+}

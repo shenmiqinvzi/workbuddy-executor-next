@@ -1,0 +1,39 @@
+{
+  "version": 1,
+  "server": {
+    "host": "127.0.0.1",
+    "port": 18765
+  },
+  "dataDir": "./data",
+  "workspaceRoots": [
+    "."
+  ],
+  "auth": {
+    "tokenFile": "token"
+  },
+  "executors": {
+    "demo": {
+      "type": "local",
+      "enabled": true,
+      "enableDemoExecutor": true,
+      "writeFile": "demo-output.txt",
+      "content": "demo output from workbuddy-executor-next\n",
+      "models": [
+        {
+          "id": "demo-model",
+          "label": "Local deterministic demo (not a real model)",
+          "reasoningEfforts": [
+            "none"
+          ],
+          "pricing": {
+            "known": true,
+            "inputPerMillion": 0,
+            "outputPerMillion": 0,
+            "currency": "USD",
+            "notes": "Local fixture only."
+          }
+        }
+      ]
+    }
+  }
+}

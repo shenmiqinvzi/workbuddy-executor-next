@@ -1,0 +1,3 @@
+- insert:
+    - id: wbx-gateway-dsh
+      name: './index.mjs'
