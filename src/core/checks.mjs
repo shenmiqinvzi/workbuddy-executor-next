@@ -4,13 +4,18 @@ import path from 'node:path';
 import { WbxError, assert, canonicalJson, isPlainObject, sha256, truncate } from '../util.mjs';
 
 const SECRET_ENV = /(token|secret|password|passwd|authorization|api[-_]?key|cookie|credential)/i;
+const SAFE_ENV_KEYS = new Set([
+  'PATH', 'PATHEXT', 'COMSPEC', 'SYSTEMROOT', 'WINDIR', 'SYSTEMDRIVE',
+  'TEMP', 'TMP', 'TMPDIR', 'HOME', 'USERPROFILE', 'HOMEDRIVE', 'HOMEPATH',
+  'LANG', 'LC_ALL', 'LC_CTYPE', 'TZ', 'WBX_HOME'
+]);
 
 export function sanitizedEnvironment(extra = {}) {
   const output = {};
   for (const [key, value] of Object.entries(process.env)) {
     if (value === undefined) continue;
+    if (!SAFE_ENV_KEYS.has(key.toUpperCase())) continue;
     if (SECRET_ENV.test(key)) continue;
-    if (key.startsWith('WBX_') && key !== 'WBX_HOME') continue;
     output[key] = value;
   }
   for (const [key, value] of Object.entries(extra)) {
@@ -23,6 +28,9 @@ export function sanitizedEnvironment(extra = {}) {
 export async function runCommandCheck(check, { workspace, guard, timeoutMs = check.timeoutSeconds * 1000, signal = null, logger = null, extraEnv = {} } = {}) {
   const startedAt = new Date().toISOString();
   const started = Date.now();
+  if (signal?.aborted) {
+    return finishCheck({ check, startedAt, started, status: 'checker_error', exitCode: null, output: 'check aborted before start', inputDigest: null });
+  }
   let cwd;
   try {
     if (!guard) throw new WbxError('INTERNAL_ERROR', 'WorkspaceGuard is required to run checks');
@@ -93,10 +101,10 @@ export async function runCommandCheck(check, { workspace, guard, timeoutMs = che
     child.stdout?.setEncoding('utf8');
     child.stderr?.setEncoding('utf8');
     child.stdout?.on('data', (chunk) => {
-      if (stdout.length < outputLimit) stdout += chunk;
+      if (stdout.length < outputLimit) stdout += chunk.slice(0, outputLimit - stdout.length);
     });
     child.stderr?.on('data', (chunk) => {
-      if (stderr.length < outputLimit) stderr += chunk;
+      if (stderr.length < outputLimit) stderr += chunk.slice(0, outputLimit - stderr.length);
     });
     child.on('error', (error) => done('checker_error', null, `process error: ${error.message}`));
     child.on('close', (code) => {
@@ -197,7 +205,11 @@ const STOP_SOURCES = {
   local: new Set(['process_exit', 'local_terminal', 'not_dispatched', 'not_running'])
 };
 
-export function validateStopEvidence(evidence, executorType, { now = Date.now() } = {}) {
+export function validateStopEvidence(
+  evidence,
+  executorType,
+  { now = Date.now(), taskId = null, attemptId = null, sessionId = null, requireIdentity = false } = {}
+) {
   if (!isPlainObject(evidence)) return { ok: false, reason: 'missing_stop_evidence' };
   if (evidence.confirmed !== true) return { ok: false, reason: 'not_confirmed' };
   const source = evidence.source;
@@ -207,6 +219,34 @@ export function validateStopEvidence(evidence, executorType, { now = Date.now() 
   const at = new Date(atRaw);
   if (!atRaw || Number.isNaN(at.getTime())) return { ok: false, reason: 'invalid_timestamp' };
   if (at.getTime() > now + 5 * 60 * 1000) return { ok: false, reason: 'timestamp_in_future' };
+  // A stop observation is only evidence for the execution it names. Mismatches
+  // are rejected whenever both sides identify an execution, even for callers
+  // that do not opt into the stricter binding requirement below.
+  if (taskId && evidence.taskId !== undefined && evidence.taskId !== taskId) return { ok: false, reason: 'task_identity_mismatch' };
+  if (attemptId && evidence.attemptId !== undefined && evidence.attemptId !== attemptId) return { ok: false, reason: 'attempt_identity_mismatch' };
+  if (sessionId && evidence.sessionId !== undefined && evidence.sessionId !== sessionId) return { ok: false, reason: 'session_identity_mismatch' };
+  if (requireIdentity) {
+    const terminalSources = new Set(['process_exit', 'native_idle', 'dsh_terminal_event', 'remote_terminal', 'local_terminal']);
+    const disproofSources = new Set(['not_dispatched', 'not_running']);
+    if (terminalSources.has(source) || disproofSources.has(source)) {
+      if (!taskId || evidence.taskId !== taskId) return { ok: false, reason: 'task_identity_required' };
+      // A terminal observation names an execution attempt. A "never ran"
+      // proof may legitimately have no attempt at all (for example a queued
+      // task cancelled before dispatch); when an attempt exists, bind it.
+      if (terminalSources.has(source) || attemptId) {
+        if (!attemptId || evidence.attemptId !== attemptId) return { ok: false, reason: 'attempt_identity_required' };
+      } else if (evidence.attemptId !== undefined && evidence.attemptId !== null) {
+        return { ok: false, reason: 'attempt_identity_mismatch' };
+      }
+    }
+    if (source === 'dsh_terminal_event' && (!sessionId || evidence.sessionId !== sessionId)) {
+      return { ok: false, reason: 'session_identity_required' };
+    }
+    if (source === 'native_idle' && executorType === 'workbuddy') {
+      if (typeof evidence.sessionId !== 'string' || evidence.sessionId.length === 0) return { ok: false, reason: 'session_identity_required' };
+      if (sessionId && evidence.sessionId !== sessionId) return { ok: false, reason: 'session_identity_mismatch' };
+    }
+  }
   if (executorType === 'dsh' && source === 'dsh_terminal_event') {
     if (!['turn/end', 'agent/inbox/spliced'].includes(evidence.rawType)) {
       return { ok: false, reason: 'unexpected_dsh_terminal_event' };

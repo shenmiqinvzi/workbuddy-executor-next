@@ -30,13 +30,20 @@ Commands:
   task rework <id>     Queue another attempt
   task resume <id>     Resume a task waiting for input
   task accept <id>     Accept a task after review and checks
+  task semantic-review <id>  Run the configured independent semantic reviewer
+  task review <id>     Record a local review; --independent is a trusted operator assertion
+  task confirm-stop <id>     Record explicit user stop confirmation
   task export <id>     Export a redacted task record
+  resources            Inspect resource quotas, credits, capacity and collection errors
+  collab               Create, preview, confirm, start and monitor collaboration plans
+  recovery             Inspect operation evidence, record recovery audits and close proved operations
   plan register        Register a plan revision before DSH dispatch
   version              Print the version
 
 Global options:
   --config <path>      Configuration file (default: ./wbx.config.json if present)
   --json               Print machine-readable JSON where supported
+  --read-only          serve/workbench only: reject HTTP mutations and disable background scheduling (or set server.readOnly / WBX_READ_ONLY)
 `;
 
 export async function runCli(argv = process.argv.slice(2)) {
@@ -59,6 +66,9 @@ export async function runCli(argv = process.argv.slice(2)) {
   if (command === 'stats') return cmdStats(rest);
   if (command === 'task') return cmdTask(rest);
   if (command === 'plan') return cmdPlan(rest);
+  if (command === 'resources') return cmdResources(rest);
+  if (command === 'collab') return cmdCollab(rest);
+  if (command === 'recovery') return cmdRecovery(rest);
   process.stderr.write(`Unknown command: ${command}\n\n${HELP}`);
   return 2;
 }
@@ -173,13 +183,15 @@ async function cmdServe(args, { open }) {
     host: { type: 'string' },
     port: { type: 'string' },
     'data-dir': { type: 'string' },
+    'read-only': { type: 'boolean', default: false },
     'no-scheduler': { type: 'boolean', default: false }
   });
   const overrides = {};
   if (values.host) overrides.server = { ...(overrides.server ?? {}), host: values.host };
   if (values.port !== undefined) overrides.server = { ...(overrides.server ?? {}), port: Number(values.port) };
   if (values['data-dir']) overrides.dataDir = values['data-dir'];
-  const runtime = createRuntime({ configPath: configPathOf(values), overrides, startScheduler: !values['no-scheduler'] });
+  if (values['read-only']) overrides.server = { ...(overrides.server ?? {}), readOnly: true };
+  const runtime = createRuntime({ configPath: configPathOf(values), overrides, startScheduler: !values['no-scheduler'] && !values['read-only'] });
   const app = createHttpApp(runtime);
   let url;
   try {
@@ -295,7 +307,7 @@ async function cmdStats(args) {
 async function cmdTask(args) {
   const [sub, ...rest] = args;
   if (!sub) {
-    process.stderr.write('Usage: wbx task <list|show|create|cancel|rework|resume|accept|export> [options]\n');
+    process.stderr.write('Usage: wbx task <list|show|create|cancel|rework|resume|semantic-review|review|confirm-stop|accept|export> [options]\n');
     return 2;
   }
   if (sub === 'list') return taskList(rest);
@@ -304,6 +316,9 @@ async function cmdTask(args) {
   if (sub === 'cancel') return taskAction(rest, 'cancel');
   if (sub === 'rework') return taskAction(rest, 'rework');
   if (sub === 'resume') return taskAction(rest, 'resume');
+  if (sub === 'semantic-review') return taskSemanticReview(rest);
+  if (sub === 'review') return taskManualReview(rest);
+  if (sub === 'confirm-stop') return taskConfirmStop(rest);
   if (sub === 'accept') return taskAction(rest, 'accept');
   if (sub === 'export') return taskExport(rest);
   process.stderr.write(`Unknown task subcommand: ${sub}\n`);
@@ -428,6 +443,43 @@ async function taskCreate(args) {
   }
 }
 
+async function taskManualReview(args) {
+  const values = parse(args, {
+    ...baseOptions(),
+    revision: { type: 'string' },
+    attempt: { type: 'string' },
+    verdict: { type: 'string' },
+    summary: { type: 'string' },
+    reviewer: { type: 'string' },
+    independent: { type: 'boolean', default: false },
+    'operation-id': { type: 'string' }
+  });
+  const taskId = parseArgs({ args, options: {}, allowPositionals: true, strict: false }).positionals[0];
+  if (!taskId) throw new WbxError('VALIDATION_FAILED', 'Task id is required');
+  if (values.revision === undefined) throw new WbxError('VALIDATION_FAILED', '--revision is required');
+  const verdict = values.verdict ?? 'passed';
+  if (!['passed', 'failed'].includes(verdict)) throw new WbxError('VALIDATION_FAILED', '--verdict must be passed or failed');
+  const independent = values.independent === true;
+  const runtime = createRuntime({ configPath: configPathOf(values), startScheduler: false, acquireLock: false });
+  try {
+    const result = runtime.service.createManualReview(taskId, {
+      operationId: values['operation-id'] ?? randomId('op'),
+      expectedRevision: Number(values.revision),
+      expectedAttemptId: values.attempt ?? null,
+      verdict,
+      summary: values.summary ?? '',
+      reviewer: values.reviewer ?? (independent ? 'local:independent-operator' : 'local:operator'),
+      independent,
+      reviewerIndependentVerified: independent,
+      actor: 'cli'
+    });
+    process.stdout.write(`${JSON.stringify(result, null, 2)}\n`);
+    return 0;
+  } finally {
+    await runtime.close({ drain: false });
+  }
+}
+
 async function taskAction(args, kind) {
   const values = parse(args, {
     ...baseOptions(),
@@ -482,6 +534,226 @@ async function cmdPlan(args) {
   const runtime = createRuntime({ configPath: configPathOf(values), startScheduler: false, acquireLock: false });
   try {
     process.stdout.write(`${JSON.stringify(runtime.service.registerPlan({ planId: values['plan-id'], revision: Number(values.revision), actor: 'cli' }), null, 2)}\n`);
+    return 0;
+  } finally {
+    await runtime.close({ drain: false });
+  }
+}
+
+async function taskSemanticReview(args) {
+  const values = parse(args, {
+    ...baseOptions(),
+    revision: { type: 'string' },
+    attempt: { type: 'string' },
+    'operation-id': { type: 'string' }
+  });
+  const taskId = parseArgs({ args, options: {}, allowPositionals: true, strict: false }).positionals[0];
+  if (!taskId) throw new WbxError('VALIDATION_FAILED', 'Task id is required');
+  if (values.revision === undefined) throw new WbxError('VALIDATION_FAILED', '--revision is required');
+  if (!values['operation-id']) throw new WbxError('VALIDATION_FAILED', '--operation-id is required to make semantic review retries idempotent');
+  const runtime = createRuntime({ configPath: configPathOf(values), startScheduler: false, acquireLock: false });
+  try {
+    const result = await runtime.semanticReviews.reviewTask(taskId, {
+      operationId: values['operation-id'],
+      expectedRevision: Number(values.revision),
+      expectedAttemptId: values.attempt ?? null,
+      actor: 'cli'
+    });
+    if (values.json) process.stdout.write(`${JSON.stringify(result, null, 2)}\n`);
+    else {
+      process.stdout.write(`semantic review: ${result.review.verdict} (${result.review.id})\n`);
+      process.stdout.write(`task state: ${result.task.state} revision=${result.task.revision}\n`);
+    }
+    return 0;
+  } finally {
+    await runtime.close({ drain: false });
+  }
+}
+
+async function taskConfirmStop(args) {
+  const values = parse(args, {
+    ...baseOptions(),
+    attempt: { type: 'string' },
+    'stop-source': { type: 'string' },
+    note: { type: 'string' },
+    'result-file': { type: 'string' },
+    confirm: { type: 'boolean', default: false }
+  });
+  const taskId = parseArgs({ args, options: {}, allowPositionals: true, strict: false }).positionals[0];
+  if (!taskId) throw new WbxError('VALIDATION_FAILED', 'Task id is required');
+  if (!values.confirm) throw new WbxError('STOP_UNCONFIRMED', 'Re-run with --confirm after independently verifying that the executor has stopped');
+  const source = values['stop-source'] ?? 'not_running';
+  let result;
+  if (values['result-file']) {
+    const text = fs.readFileSync(path.resolve(values['result-file']), 'utf8').replace(/^\uFEFF/, '');
+    result = JSON.parse(text);
+  }
+  const runtime = createRuntime({ configPath: configPathOf(values), startScheduler: false, acquireLock: false });
+  try {
+    const stopEvidence = {
+      confirmed: true,
+      source,
+      at: new Date().toISOString(),
+      note: values.note ?? 'Explicitly confirmed by CLI operator',
+      actor: 'cli'
+    };
+    const view = await runtime.service.confirmStop(taskId, { attemptId: values.attempt ?? null, stopEvidence, result, actor: 'cli' });
+    process.stdout.write(`${JSON.stringify(view, null, 2)}\n`);
+    return 0;
+  } finally {
+    await runtime.close({ drain: false });
+  }
+}
+
+async function cmdResources(args) {
+  const [sub, ...rest] = args;
+  const usage = 'Usage: wbx resources <quotas|credits|capacity|snapshots|errors|stats|collect> [options]';
+  if (!sub) { process.stderr.write(`${usage}\n`); return 2; }
+  const values = parse(rest, {
+    ...baseOptions(),
+    'include-stale': { type: 'boolean', default: false },
+    force: { type: 'boolean', default: false },
+    kind: { type: 'string' },
+    'source-key': { type: 'string' },
+    limit: { type: 'string' }
+  });
+  const runtime = createRuntime({ configPath: configPathOf(values), startScheduler: false, acquireLock: false });
+  try {
+    let output;
+    if (sub === 'quotas') output = { quotas: runtime.resources.listQuotas({ includeStale: values['include-stale'] }) };
+    else if (sub === 'credits') output = { credits: runtime.resources.listCreditBalances({ includeStale: values['include-stale'] }) };
+    else if (sub === 'capacity') output = { capacity: runtime.resources.getCapacity() };
+    else if (sub === 'snapshots') output = { snapshots: runtime.resources.listSnapshots({ includeStale: values['include-stale'], kind: values.kind ?? null, sourceKey: values['source-key'] ?? null, limit: values.limit ? Number(values.limit) : undefined }) };
+    else if (sub === 'errors') output = { errors: runtime.resources.listCollectionErrors({ sourceKey: values['source-key'] ?? null, limit: values.limit ? Number(values.limit) : undefined }) };
+    else if (sub === 'stats') output = runtime.resources.stats();
+    else if (sub === 'collect') {
+      if (!values.force) throw new WbxError('CONFIRMATION_REQUIRED', 'Resource collection can call external providers; re-run with --force');
+      output = await runtime.resources.collectOnce({ force: true });
+    } else {
+      process.stderr.write(`${usage}\n`);
+      return 2;
+    }
+    process.stdout.write(`${JSON.stringify(output, null, 2)}\n`);
+    return 0;
+  } finally {
+    await runtime.close({ drain: false });
+  }
+}
+
+async function cmdCollab(args) {
+  const [sub, ...rest] = args;
+  const usage = 'Usage: wbx collab <create --file PLAN.json|list|preview|status|request-confirmation|confirm|start|advance|cancel> ...';
+  if (!sub) { process.stderr.write(`${usage}\n`); return 2; }
+  const options = {
+    ...baseOptions(),
+    file: { type: 'string' },
+    revision: { type: 'string' },
+    ttl: { type: 'string' },
+    'confirmation-id': { type: 'string' },
+    secret: { type: 'string' },
+    'secret-file': { type: 'string' },
+    'operation-id': { type: 'string' },
+    reason: { type: 'string' }
+  };
+  const { positionals } = parseArgs({ args: rest, options, allowPositionals: true, strict: false });
+  const values = parse(rest, options);
+  const runtime = createRuntime({ configPath: configPathOf(values), startScheduler: false, acquireLock: false });
+  try {
+    let output;
+    if (sub === 'list') output = { plans: runtime.planService.listPlans() };
+    else {
+      const planId = positionals[0] ?? values['plan-id'];
+      const revision = positionals[1] !== undefined ? Number(positionals[1]) : values.revision !== undefined ? Number(values.revision) : undefined;
+      if (sub === 'create') {
+        if (!values.file) throw new WbxError('VALIDATION_FAILED', '--file PLAN.json is required');
+        const text = fs.readFileSync(path.resolve(values.file), 'utf8').replace(/^\uFEFF/, '');
+        const parsed = JSON.parse(text);
+        output = runtime.planService.createPlan(parsed.plan ?? parsed, { actor: 'cli' });
+      } else {
+        if (!planId) throw new WbxError('VALIDATION_FAILED', 'Plan id is required');
+        if (revision === undefined || !Number.isFinite(revision)) throw new WbxError('VALIDATION_FAILED', 'Plan revision is required');
+        if (sub === 'preview') output = { plan: runtime.planService.preview(planId, revision) };
+        else if (sub === 'status') output = runtime.planService.status({ planId, revision });
+        else if (sub === 'request-confirmation') {
+          output = runtime.planService.requestConfirmation({ planId, revision, ttlSeconds: values.ttl ? Number(values.ttl) : 300, actor: 'cli' });
+        } else if (sub === 'confirm' || sub === 'start') {
+          let secret = values.secret;
+          if (!secret && values['secret-file']) secret = fs.readFileSync(path.resolve(values['secret-file']), 'utf8').trim();
+          if (!values['confirmation-id'] || !secret) throw new WbxError('VALIDATION_FAILED', '--confirmation-id and --secret (or --secret-file) are required');
+          output = runtime.planService[sub]({ planId, revision, confirmationId: values['confirmation-id'], secret, actor: 'user' });
+        } else if (sub === 'advance') output = { result: runtime.planService.advance(planId, revision, { actor: 'cli' }) };
+        else if (sub === 'cancel') {
+          if (!values['operation-id']) throw new WbxError('VALIDATION_FAILED', '--operation-id is required');
+          output = runtime.planService.cancel({ planId, revision, operationId: values['operation-id'], reason: values.reason, actor: 'cli' });
+        } else {
+          process.stderr.write(`${usage}\n`);
+          return 2;
+        }
+      }
+    }
+    process.stdout.write(`${JSON.stringify(output, null, 2)}\n`);
+    return 0;
+  } finally {
+    await runtime.close({ drain: false });
+  }
+}
+
+async function cmdRecovery(args) {
+  const [sub, ...rest] = args;
+  const usage = 'Usage: wbx recovery <list|get|show|history|observe|reconcile|close|action|verify> [operation-id|recovery-id] [options]';
+  if (!sub) { process.stderr.write(`${usage}\n`); return 2; }
+  const options = {
+    ...baseOptions(),
+    'operation-id': { type: 'string' },
+    revision: { type: 'string' },
+    confirm: { type: 'boolean', default: false },
+    reason: { type: 'string' },
+    'task-id': { type: 'string' },
+    kind: { type: 'string' },
+    limit: { type: 'string' },
+    offset: { type: 'string' }
+  };
+  const { positionals } = parseArgs({ args: rest, options, allowPositionals: true, strict: false });
+  const values = parse(rest, options);
+  const target = positionals[0];
+  const runtime = createRuntime({ configPath: configPathOf(values), startScheduler: false, acquireLock: false });
+  try {
+    let output;
+    const limit = values.limit !== undefined ? Number(values.limit) : undefined;
+    if (sub === 'list') {
+      output = runtime.recovery.listOperations({
+        taskId: values['task-id'],
+        kind: values.kind,
+        limit,
+        offset: values.offset !== undefined ? Number(values.offset) : undefined
+      });
+    } else {
+      if (!target) throw new WbxError('VALIDATION_FAILED', 'An operation id or recovery id is required');
+      if (sub === 'get') output = runtime.recovery.getOperation(target);
+      else if (sub === 'show') output = runtime.recovery.showOperation(target);
+      else if (sub === 'history') output = runtime.recovery.listRecoveryActions({ targetOperationId: target, limit });
+      else if (sub === 'observe' || sub === 'reconcile') {
+        output = runtime.recovery[sub](target, { operationId: values['operation-id'], reason: values.reason, actor: 'cli' });
+      } else if (sub === 'close') {
+        if (!values.confirm) throw new WbxError('CONFIRMATION_REQUIRED', 'Close records an operator assertion; re-run with --confirm after independently verifying the task is stopped');
+        if (!values['operation-id']) throw new WbxError('VALIDATION_FAILED', '--operation-id is required');
+        if (!values.reason) throw new WbxError('VALIDATION_FAILED', '--reason is required');
+        if (values.revision === undefined) throw new WbxError('VALIDATION_FAILED', '--revision is required');
+        output = runtime.recovery.close(target, {
+          operationId: values['operation-id'],
+          expectedRevision: Number(values.revision),
+          confirmStop: true,
+          reason: values.reason,
+          actor: 'cli'
+        });
+      } else if (sub === 'action') output = runtime.recovery.getRecoveryAction(target);
+      else if (sub === 'verify') output = runtime.recovery.verifyRecoveryAction(target);
+      else {
+        process.stderr.write(`${usage}\n`);
+        return 2;
+      }
+    }
+    process.stdout.write(`${JSON.stringify(output, null, 2)}\n`);
     return 0;
   } finally {
     await runtime.close({ drain: false });

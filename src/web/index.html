@@ -1,256 +1,403 @@
 <!doctype html>
 <html lang="en">
-<head>
-  <meta charset="utf-8">
-  <meta name="viewport" content="width=device-width, initial-scale=1">
-  <meta name="color-scheme" content="light">
-  <title>WorkBuddy Executor Next · Workbench</title>
-  <link rel="icon" href="/favicon.svg" type="image/svg+xml">
-  <link rel="stylesheet" href="/styles.css">
-</head>
-<body>
-  <a class="skip-link" href="#main">Skip to task</a>
-  <div class="app">
-    <header class="topbar">
-      <div class="brand">
-        <span class="brand-mark" aria-hidden="true">W</span>
-        <div>
-          <p class="brand-name">WorkBuddy Executor</p>
-          <p class="brand-sub">local task gateway</p>
-        </div>
-      </div>
-      <nav class="tabs" aria-label="Primary views">
-        <button class="tab is-active" type="button" data-view="tasks" id="tab-tasks">Tasks</button>
-        <button class="tab" type="button" data-view="system" id="tab-system">System</button>
-      </nav>
-      <div class="top-actions">
-        <span class="health" id="health" role="status">Connecting</span>
-        <button class="button button-quiet" type="button" id="refresh-button">Refresh</button>
-      </div>
-    </header>
-
-    <main class="layout" id="layout">
-      <aside class="sidebar" aria-label="Task list">
-        <div class="sidebar-head">
-          <div>
-            <h1>Tasks</h1>
-            <p class="sidebar-count" id="task-count">Loading</p>
+  <head>
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+    <meta name="color-scheme" content="light">
+    <meta name="description" content="Local WorkBuddy Executor workbench for creating, reviewing, and exporting durable agent tasks.">
+    <title>WorkBuddy Executor — Local Workbench</title>
+    <link rel="icon" href="/favicon.svg" type="image/svg+xml">
+    <link rel="stylesheet" href="/styles.css">
+    <script type="module" src="/app.js"></script>
+  </head>
+  <body>
+    <a class="skip-link" href="#main">Skip to main content</a>
+    <div class="app" id="app">
+      <header class="topbar">
+        <div class="brand">
+          <span class="brand-mark" aria-hidden="true">W</span>
+          <div class="brand-copy">
+            <p class="brand-name">WorkBuddy Executor <span class="version-tag" id="version-label">local</span></p>
+            <p class="brand-sub">Durable task workbench · local gateway</p>
           </div>
-          <button class="button button-primary" type="button" id="new-task-button">New task</button>
         </div>
-        <div class="filters">
-          <label class="field field-compact">
-            <span>State</span>
-            <select id="state-filter">
-              <option value="">All states</option>
-              <option value="queued">Queued</option>
-              <option value="running">Running</option>
-              <option value="waiting_input">Waiting for input</option>
-              <option value="waiting_stop">Waiting for stop</option>
-              <option value="needs_review">Needs review</option>
-              <option value="accepted">Accepted</option>
-              <option value="failed">Failed</option>
-              <option value="cancelled">Cancelled</option>
-              <option value="expired">Expired</option>
-              <option value="unknown">Unknown</option>
-            </select>
-          </label>
-          <label class="field field-compact">
-            <span>Search</span>
-            <input id="task-search" type="search" placeholder="Title or id" autocomplete="off">
-          </label>
+        <nav class="tabs" aria-label="Primary views">
+          <button class="tab" id="tab-tasks" type="button" data-view="tasks" aria-current="page">Tasks</button>
+          <button class="tab" id="tab-system" type="button" data-view="system">System</button>
+        </nav>
+        <div class="top-actions">
+          <span class="stream-status" id="stream-status" role="status" aria-live="polite">Connecting…</span>
+          <span class="health-badge" id="health" role="status" aria-live="polite">Checking gateway</span>
+          <button class="button button-quiet" id="forget-token" type="button" hidden>Forget token</button>
+          <button class="button" id="refresh-button" type="button">Refresh</button>
         </div>
-        <div class="task-list" id="task-list" role="list"></div>
-      </aside>
+      </header>
 
-      <section class="detail" id="main" aria-live="polite">
-        <div class="empty-state" id="empty-state">
-          <p class="empty-kicker">No task selected</p>
-          <h2>Pick a task from the ledger, or start a new one.</h2>
-          <p>Every task keeps its contract, attempts, stop evidence and review history in the local database. Nothing is dispatched until you choose a model and confirm its pricing.</p>
-        </div>
-        <div id="task-view" hidden></div>
-      </section>
-
-      <aside class="inspector" id="inspector" aria-label="Run ledger">
-        <div class="inspector-head">
-          <h2 id="inspector-title">Run ledger</h2>
-        </div>
-        <div id="inspector-content">
-          <p class="muted">Select a task to inspect attempts, artifacts and evidence.</p>
-        </div>
-      </aside>
-    </main>
-  </div>
-
-  <dialog class="dialog" id="new-task-dialog" aria-labelledby="new-task-title">
-    <form method="dialog" id="new-task-form" class="dialog-form">
-      <div class="dialog-head">
-        <div>
-          <h2 id="new-task-title">New task</h2>
-          <p class="muted">Choose the executor, model and reasoning level explicitly. Unknown pricing stays unknown.</p>
-        </div>
-        <button class="icon-button" type="button" id="close-new-task" aria-label="Close new task dialog">×</button>
+      <div class="banner" id="global-banner" role="alert" hidden>
+        <span id="banner-message"></span>
+        <button class="button button-small" id="banner-retry" type="button">Retry</button>
       </div>
-      <div class="dialog-body">
-        <label class="field">
-          <span>Title</span>
-          <input name="title" required maxlength="120" placeholder="Fix the failing parser test">
-        </label>
-        <label class="field">
-          <span>Objective</span>
-          <textarea name="objective" required rows="5" placeholder="Describe the outcome, constraints and what should be verified."></textarea>
-        </label>
-        <div class="field-row">
-          <label class="field">
-            <span>Workspace path</span>
-            <input name="workspace" required list="workspace-roots" placeholder="Absolute path inside a configured root">
-            <datalist id="workspace-roots"></datalist>
-          </label>
-          <label class="field">
-            <span>Scope</span>
-            <input name="scope" required value="**" placeholder="src/**, README.md">
-            <small>Comma-separated relative paths or trailing /** patterns.</small>
-          </label>
-        </div>
-        <div class="field-row">
-          <label class="field">
-            <span>Model</span>
-            <select name="modelChoice" id="model-choice" required>
-              <option value="">Choose a model…</option>
-            </select>
-          </label>
-          <label class="field">
-            <span>Reasoning</span>
-            <select name="reasoning" id="reasoning-choice" required disabled>
-              <option value="">Choose reasoning…</option>
-            </select>
-          </label>
-        </div>
-        <div class="model-note" id="model-note" role="status">No model selected.</div>
-        <div class="field-row field-row-three">
-          <label class="field">
-            <span>Attempts</span>
-            <input name="maxAttempts" type="number" min="1" max="8" value="3" required>
-          </label>
-          <label class="field">
-            <span>Timeout (seconds)</span>
-            <input name="timeoutSeconds" type="number" min="1" max="86400" value="3600" required>
-          </label>
-          <label class="field">
-            <span>Checks JSON</span>
-            <input name="checksJson" value="[]" spellcheck="false">
-          </label>
-        </div>
-        <details class="advanced">
-          <summary>Collaboration and DSH fields</summary>
-          <div class="field-row">
-            <label class="field">
-              <span>Plan ID</span>
-              <input name="planId" autocomplete="off">
+
+      <div class="readonly-banner" id="readonly-banner" role="status" hidden>
+        <strong>Read-only / demo mode</strong>
+        <span>Task, plan, and resource write actions are disabled. You can still browse, filter, export, and follow live updates.</span>
+      </div>
+
+      <main class="layout" id="main">
+        <aside class="sidebar" id="task-sidebar" aria-label="Task list and filters">
+          <div class="sidebar-head">
+            <div>
+              <p class="eyebrow">Local workbench</p>
+              <h1>Tasks</h1>
+              <p class="count-line" id="task-count" role="status" aria-live="polite">Loading tasks</p>
+            </div>
+            <button class="button button-primary" id="new-task-button" type="button">New task</button>
+          </div>
+
+          <div class="filters" aria-label="Filter tasks">
+            <label class="field field-compact" for="state-filter">
+              <span>State</span>
+              <select id="state-filter">
+                <option value="">All states</option>
+                <option value="queued">Queued</option>
+                <option value="running">Running</option>
+                <option value="waiting_input">Waiting for input</option>
+                <option value="waiting_stop">Waiting for stop confirmation</option>
+                <option value="unknown">Outcome unknown</option>
+                <option value="needs_review">Needs review</option>
+                <option value="accepted">Accepted</option>
+                <option value="failed">Failed</option>
+                <option value="cancelled">Cancelled</option>
+                <option value="expired">Expired</option>
+              </select>
             </label>
-            <label class="field">
-              <span>Plan revision</span>
-              <input name="planRevision" type="number" min="0" value="0">
+            <label class="field field-compact" for="executor-filter">
+              <span>Executor</span>
+              <select id="executor-filter">
+                <option value="">All executors</option>
+              </select>
             </label>
-            <label class="field">
-              <span>DSH session ID</span>
-              <input name="sessionId" autocomplete="off">
+            <label class="field field-compact field-wide" for="task-search">
+              <span>Search this page</span>
+              <input id="task-search" type="search" placeholder="Title or task ID" autocomplete="off" spellcheck="false" aria-describedby="search-hint">
+              <small class="hint" id="search-hint">Search filters the tasks loaded on the current page.</small>
             </label>
           </div>
-        </details>
-        <label class="confirm-check">
-          <input type="checkbox" name="confirmSelection" id="confirm-selection" required>
-          <span>I reviewed the selected model and pricing. Unknown pricing is not free.</span>
-        </label>
-        <p class="form-error" id="new-task-error" role="alert" hidden></p>
-      </div>
-      <div class="dialog-foot">
-        <button class="button button-quiet" type="button" id="cancel-new-task">Cancel</button>
-        <button class="button button-primary" type="submit" id="create-task-button">Create task</button>
-      </div>
-    </form>
-  </dialog>
 
-  <dialog class="dialog dialog-small" id="review-dialog" aria-labelledby="review-title">
-    <form method="dialog" id="review-form" class="dialog-form">
-      <div class="dialog-head">
-        <div>
-          <h2 id="review-title">Record review</h2>
-          <p class="muted">A passed manual review still requires every command check to pass before acceptance.</p>
-        </div>
-        <button class="icon-button" type="button" id="close-review" aria-label="Close review dialog">×</button>
-      </div>
-      <div class="dialog-body">
-        <label class="field">
-          <span>Verdict</span>
-          <select name="verdict">
-            <option value="passed">Passed</option>
-            <option value="failed">Failed</option>
-          </select>
-        </label>
-        <label class="field">
-          <span>Summary</span>
-          <textarea name="summary" required rows="4" placeholder="What did you inspect, and what supports this verdict?"></textarea>
-        </label>
-        <label class="field">
-          <span>Reviewer</span>
-          <input name="reviewer" value="user" required maxlength="120">
-        </label>
-        <label class="confirm-check">
-          <input type="checkbox" name="independent" checked>
-          <span>This review is independent of the worker that produced the attempt.</span>
-        </label>
-        <p class="form-error" id="review-error" role="alert" hidden></p>
-      </div>
-      <div class="dialog-foot">
-        <button class="button button-quiet" type="button" id="cancel-review">Cancel</button>
-        <button class="button button-primary" type="submit">Record review</button>
-      </div>
-    </form>
-  </dialog>
+          <div class="task-list" id="task-list" role="list" aria-live="polite" aria-busy="true"></div>
 
-  <dialog class="dialog dialog-small" id="confirm-stop-dialog" aria-labelledby="confirm-stop-title">
-    <form method="dialog" id="confirm-stop-form" class="dialog-form">
-      <div class="dialog-head">
-        <div>
-          <h2 id="confirm-stop-title">Confirm executor stopped</h2>
-          <p class="muted">Only confirm after you have verified that the executor is no longer running. This records a user-attested stop with source <code>not_running</code>.</p>
-        </div>
-        <button class="icon-button" type="button" id="close-confirm-stop" aria-label="Close confirm stop dialog">×</button>
-      </div>
-      <div class="dialog-body">
-        <label class="field">
-          <span>Verification note</span>
-          <textarea name="note" required rows="3" maxlength="500" placeholder="How did you verify that the executor stopped?"></textarea>
-        </label>
-        <label class="confirm-check">
-          <input type="checkbox" name="confirmed" required>
-          <span>I verified that the executor for the current attempt is no longer running.</span>
-        </label>
-        <p class="form-error" id="confirm-stop-error" role="alert" hidden></p>
-      </div>
-      <div class="dialog-foot">
-        <button class="button button-quiet" type="button" id="cancel-confirm-stop">Cancel</button>
-        <button class="button button-primary" type="submit">Confirm stopped</button>
-      </div>
-    </form>
-  </dialog>
+          <nav class="pagination" aria-label="Task pages">
+            <button class="button button-small" id="prev-page" type="button">Previous</button>
+            <span class="page-status" id="page-status" role="status">Page 1</span>
+            <button class="button button-small" id="next-page" type="button">Next</button>
+            <label class="page-size" for="page-size">
+              <span>Per page</span>
+              <select id="page-size">
+                <option value="10">10</option>
+                <option value="20" selected>20</option>
+                <option value="50">50</option>
+              </select>
+            </label>
+          </nav>
+        </aside>
 
-  <dialog class="dialog" id="models-dialog" aria-labelledby="models-title">
-    <div class="dialog-form">
-      <div class="dialog-head">
-        <div>
-          <h2 id="models-title">Configured models</h2>
-          <p class="muted">Choices come from local configuration. Unknown pricing is shown as unknown.</p>
-        </div>
-        <button class="icon-button" type="button" id="close-models" aria-label="Close models dialog">×</button>
-      </div>
-      <div class="dialog-body" id="models-content"></div>
+        <section class="detail" id="detail" tabindex="-1" aria-label="Task workspace">
+          <section class="auth-gate" id="auth-gate" aria-labelledby="auth-title" hidden>
+            <p class="eyebrow">Local access</p>
+            <h2 id="auth-title" tabindex="-1">Connect to the local gateway</h2>
+            <p class="lede">This tab needs a local gateway session or a bearer token before it can read or change tasks. Credentials stay in this tab's memory and are not saved to browser storage.</p>
+            <div class="form-error" id="auth-error" role="alert" tabindex="-1" hidden></div>
+            <form class="auth-form" id="auth-form" novalidate>
+              <label class="field" for="auth-token">
+                <span>Bearer token</span>
+                <input id="auth-token" name="token" type="password" autocomplete="off" autocapitalize="off" spellcheck="false" aria-describedby="auth-token-help">
+                <small class="hint" id="auth-token-help">Sent only as an Authorization header to same-origin /workbench/v1 requests in this tab.</small>
+              </label>
+              <div class="button-row">
+                <button class="button button-primary" id="auth-submit" type="submit">Use token for this tab</button>
+                <button class="button" id="retry-session" type="button">Reconnect local session</button>
+              </div>
+            </form>
+            <details class="help-details">
+              <summary>Where does the token come from?</summary>
+              <p>The local gateway prints or stores its token when it starts. If the gateway is open in this browser at its own origin, “Reconnect local session” asks it for an HttpOnly session cookie. Token-only access keeps working through the API, but live server events require the local session cookie, so the workbench falls back to polling.</p>
+            </details>
+          </section>
+
+          <div class="empty-state" id="empty-state">
+            <p class="eyebrow">Task workspace</p>
+            <h2>Select a task or create a new one</h2>
+            <p>Tasks are durable contracts: an explicit model selection, a workspace with a bounded scope, and optional command checks. Select a task from the left to inspect its contract, attempts, checks, reviews, and allowed actions.</p>
+          </div>
+          <div id="task-view" hidden></div>
+          <div id="system-view" hidden></div>
+        </section>
+
+        <aside class="inspector" id="inspector" aria-labelledby="inspector-title">
+          <div class="inspector-head">
+            <div>
+              <p class="eyebrow">Evidence</p>
+              <h2 id="inspector-title">Current attempt</h2>
+            </div>
+            <button class="icon-button" id="copy-id-button" type="button" aria-label="Copy selected task ID" title="Copy selected task ID">⧉</button>
+          </div>
+          <div class="inspector-content" id="inspector-content">
+            <p class="muted">Select a task to inspect its current attempt, stop evidence, artifacts, and raw state.</p>
+          </div>
+        </aside>
+      </main>
     </div>
-  </dialog>
 
-  <div class="toast" id="toast" role="status" aria-live="polite" hidden></div>
-  <script type="module" src="/app.js"></script>
-</body>
+    <dialog class="dialog" id="new-task-dialog" aria-labelledby="new-task-title">
+      <form class="dialog-form" id="new-task-form" novalidate>
+        <div class="dialog-head">
+          <div>
+            <p class="eyebrow">New contract</p>
+            <h2 id="new-task-title">Create a task</h2>
+          </div>
+          <button class="icon-button" id="close-new-task" type="button" aria-label="Close new task dialog">×</button>
+        </div>
+        <div class="dialog-body">
+          <div class="form-error" id="new-task-error" role="alert" tabindex="-1" hidden></div>
+
+          <section class="form-section" aria-labelledby="new-task-goal-heading">
+            <h3 id="new-task-goal-heading">Goal</h3>
+            <label class="field" for="task-title">
+              <span>Title</span>
+              <input id="task-title" name="title" type="text" required maxlength="200" autocomplete="off">
+            </label>
+            <label class="field" for="task-objective">
+              <span>Objective</span>
+              <textarea id="task-objective" name="objective" rows="3" required maxlength="20000"></textarea>
+            </label>
+          </section>
+
+          <section class="form-section" aria-labelledby="new-task-workspace-heading">
+            <h3 id="new-task-workspace-heading">Workspace and boundaries</h3>
+            <label class="field" for="workspace-preset">
+              <span>Known workspace or root</span>
+              <select id="workspace-preset">
+                <option value="">Choose a known path…</option>
+              </select>
+              <small class="hint">The gateway exposes configured roots and previously used task workspaces only; it does not provide directory browsing.</small>
+            </label>
+            <label class="field" for="task-workspace">
+              <span>Workspace path</span>
+              <input id="task-workspace" name="workspace" type="text" required autocomplete="off" spellcheck="false" placeholder="Absolute path inside a configured root">
+            </label>
+            <label class="field" for="task-scope">
+              <span>Allowed scope</span>
+              <input id="task-scope" name="scope" type="text" value="**" required autocomplete="off" spellcheck="false" placeholder="src/**, tests/**">
+              <small class="hint">Comma-separated relative paths. Use <code>**</code> for the whole workspace; only a trailing <code>/**</code> wildcard is allowed.</small>
+            </label>
+          </section>
+
+          <section class="form-section" aria-labelledby="new-task-model-heading">
+            <div class="section-head">
+              <h3 id="new-task-model-heading">Model selection</h3>
+              <button class="button button-small button-quiet" id="catalog-from-form" type="button">View full catalog</button>
+            </div>
+            <p class="hint" id="model-note">Loading the configured model catalog…</p>
+            <div class="field-row">
+              <label class="field" for="model-choice">
+                <span>Executor / model</span>
+                <select id="model-choice" name="modelChoice" required></select>
+              </label>
+              <label class="field" for="reasoning-choice">
+                <span>Reasoning effort</span>
+                <select id="reasoning-choice" name="reasoningChoice" required></select>
+              </label>
+            </div>
+            <div class="selection-review" id="model-confirm-panel" hidden>
+              <div class="selection-review-head">
+                <strong>Selected model</strong>
+                <span class="price-badge" id="selected-model-badge"></span>
+              </div>
+              <dl class="summary-grid" id="selected-model-summary"></dl>
+              <p class="hint" id="selected-price-detail"></p>
+              <p class="form-warning" id="price-warning" hidden></p>
+              <label class="confirm-check" for="confirm-selection">
+                <input id="confirm-selection" name="confirmSelection" type="checkbox">
+                <span id="confirm-label">I reviewed the selected model and its pricing.</span>
+              </label>
+            </div>
+          </section>
+
+          <section class="form-section" aria-labelledby="new-task-limits-heading">
+            <h3 id="new-task-limits-heading">Limits and checks</h3>
+            <div class="field-row field-row-three">
+              <label class="field" for="task-max-attempts">
+                <span>Max attempts</span>
+                <input id="task-max-attempts" name="maxAttempts" type="number" min="1" max="20" value="3" required>
+              </label>
+              <label class="field" for="task-timeout">
+                <span>Timeout (seconds)</span>
+                <input id="task-timeout" name="timeoutSeconds" type="number" min="1" max="86400" value="3600" required>
+              </label>
+            </div>
+
+            <fieldset class="checks-builder" aria-describedby="checks-hint">
+              <legend>Command checks <span class="muted">(optional)</span></legend>
+              <p class="hint" id="checks-hint">Checks run in the workspace after the worker stops. Acceptance needs at least one passed command check and an independent passed review.</p>
+              <div id="check-rows" class="check-rows"></div>
+              <p class="muted" id="checks-empty">No command checks yet. Add one if the task should be eligible for acceptance.</p>
+              <button class="button button-small" id="add-check" type="button">Add command check</button>
+            </fieldset>
+          </section>
+
+          <details class="advanced">
+            <summary>Collaboration fields (DSH and plan handoff)</summary>
+            <p class="hint">DSH tasks require a plan ID, plan revision, and session ID. Register the plan revision with the gateway before creating a DSH task.</p>
+            <div class="field-row field-row-three">
+              <label class="field" for="plan-id">
+                <span>Plan ID</span>
+                <input id="plan-id" name="planId" type="text" autocomplete="off" spellcheck="false">
+              </label>
+              <label class="field" for="plan-revision">
+                <span>Expected plan revision</span>
+                <input id="plan-revision" name="expectedPlanRevision" type="number" min="0" step="1" value="0">
+              </label>
+              <label class="field" for="session-id">
+                <span>Session ID</span>
+                <input id="session-id" name="sessionId" type="text" autocomplete="off" spellcheck="false">
+              </label>
+            </div>
+            <div class="button-row">
+              <button class="button button-small" id="register-plan-button" type="button">Register plan revision</button>
+              <span class="muted" id="plan-registration-note" role="status"></span>
+            </div>
+          </details>
+        </div>
+        <div class="dialog-foot">
+          <button class="button" id="cancel-new-task" type="button">Cancel</button>
+          <button class="button button-primary" id="create-task-button" type="submit" disabled>Create task</button>
+        </div>
+      </form>
+    </dialog>
+
+    <dialog class="dialog" id="action-dialog" aria-labelledby="action-title" aria-describedby="action-description">
+      <form class="dialog-form" id="action-form" novalidate>
+        <div class="dialog-head">
+          <h2 id="action-title">Task action</h2>
+          <button class="icon-button" id="close-action" type="button" aria-label="Close action dialog">×</button>
+        </div>
+        <div class="dialog-body">
+          <p id="action-description"></p>
+          <div class="form-error" id="action-error" role="alert" tabindex="-1" hidden></div>
+          <label class="field" id="action-field" for="action-input">
+            <span id="action-input-label">Input</span>
+            <textarea id="action-input" name="input" rows="4" required></textarea>
+          </label>
+        </div>
+        <div class="dialog-foot">
+          <button class="button" id="cancel-action" type="button">Close</button>
+          <button class="button button-primary" id="action-submit" type="submit">Confirm</button>
+        </div>
+      </form>
+    </dialog>
+
+    <dialog class="dialog" id="review-dialog" aria-labelledby="review-title">
+      <form class="dialog-form" id="review-form" novalidate>
+        <div class="dialog-head">
+          <div>
+            <p class="eyebrow">Needs review</p>
+            <h2 id="review-title">Record manual review</h2>
+          </div>
+          <button class="icon-button" id="close-review" type="button" aria-label="Close review dialog">×</button>
+        </div>
+        <div class="dialog-body">
+          <p class="hint">A manual review records a human verdict, but acceptance still requires at least one passed command check, a confirmed stop, and no stale source changes.</p>
+          <div class="form-error" id="review-error" role="alert" tabindex="-1" hidden></div>
+          <label class="field" for="review-verdict">
+            <span>Verdict</span>
+            <select id="review-verdict" name="verdict">
+              <option value="passed">Passed</option>
+              <option value="failed">Failed</option>
+              <option value="manual_required">More review needed</option>
+            </select>
+          </label>
+          <label class="field" for="review-summary">
+            <span>Summary</span>
+            <textarea id="review-summary" name="summary" rows="4" required placeholder="What did you verify? What remains uncertain?"></textarea>
+          </label>
+          <label class="field" for="review-reviewer">
+            <span>Reviewer</span>
+            <input id="review-reviewer" name="reviewer" type="text" value="user" required maxlength="120" autocomplete="off">
+          </label>
+          <p class="field-hint">Manual reviews are recorded as non-independent notes. Acceptance also requires a passing review produced by the configured server-side independent reviewer.</p>
+        </div>
+        <div class="dialog-foot">
+          <button class="button" id="cancel-review" type="button">Cancel</button>
+          <button class="button button-primary" id="submit-review" type="submit">Save review</button>
+        </div>
+      </form>
+    </dialog>
+
+    <dialog class="dialog" id="confirm-stop-dialog" aria-labelledby="confirm-stop-title">
+      <form class="dialog-form" id="confirm-stop-form" novalidate>
+        <div class="dialog-head">
+          <div>
+            <p class="eyebrow">Stop evidence</p>
+            <h2 id="confirm-stop-title">Confirm the executor stopped</h2>
+          </div>
+          <button class="icon-button" id="close-confirm-stop" type="button" aria-label="Close stop confirmation dialog">×</button>
+        </div>
+        <div class="dialog-body">
+          <p>Confirm this only after verifying the executor is no longer running. The gateway records this statement as <code>not_running</code> stop evidence for the current attempt.</p>
+          <div class="form-error" id="confirm-stop-error" role="alert" tabindex="-1" hidden></div>
+          <label class="field" for="confirm-stop-note">
+            <span>Verification note</span>
+            <textarea id="confirm-stop-note" name="note" rows="3" required placeholder="How did you verify the worker is stopped?">Verified that no worker process remains for this task.</textarea>
+          </label>
+        </div>
+        <div class="dialog-foot">
+          <button class="button" id="cancel-confirm-stop" type="button">Cancel</button>
+          <button class="button button-primary" id="submit-confirm-stop" type="submit">Confirm stop</button>
+        </div>
+      </form>
+    </dialog>
+
+    <dialog class="dialog" id="accept-dialog" aria-labelledby="accept-title">
+      <form class="dialog-form" id="accept-form" novalidate>
+        <div class="dialog-head">
+          <div>
+            <p class="eyebrow">Final decision</p>
+            <h2 id="accept-title">Accept this task</h2>
+          </div>
+          <button class="icon-button" id="close-accept" type="button" aria-label="Close accept dialog">×</button>
+        </div>
+        <div class="dialog-body">
+          <p>Acceptance marks this attempt as final and records the accepted review. The gateway revalidates every requirement when you submit.</p>
+          <div class="form-error" id="accept-error" role="alert" tabindex="-1" hidden></div>
+          <ul class="checklist" id="accept-checklist"></ul>
+          <label class="confirm-check" for="accept-confirm">
+            <input id="accept-confirm" type="checkbox">
+            <span>I reviewed the evidence and want to accept this task.</span>
+          </label>
+        </div>
+        <div class="dialog-foot">
+          <button class="button" id="cancel-accept" type="button">Cancel</button>
+          <button class="button button-primary" id="accept-submit" type="submit" disabled>Accept task</button>
+        </div>
+      </form>
+    </dialog>
+
+    <dialog class="dialog dialog-wide" id="models-dialog" aria-labelledby="models-title">
+      <div class="dialog-form">
+        <div class="dialog-head">
+          <div>
+            <p class="eyebrow">Configuration</p>
+            <h2 id="models-title">Model catalog</h2>
+          </div>
+          <button class="icon-button" id="close-models" type="button" aria-label="Close model catalog">×</button>
+        </div>
+        <div class="dialog-body" id="models-content"></div>
+        <div class="dialog-foot">
+          <button class="button button-primary" id="close-models-footer" type="button">Done</button>
+        </div>
+      </div>
+    </dialog>
+
+    <div class="toast" id="toast" role="status" aria-live="polite" hidden></div>
+  </body>
 </html>

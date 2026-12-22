@@ -18,11 +18,33 @@ export class LocalDemoExecutor extends Executor {
     return this._run(context, true);
   }
 
+  async cancel(context) {
+    const { contract, attempt } = context;
+    return {
+      confirmed: true,
+      stopEvidence: {
+        confirmed: true,
+        source: 'not_running',
+        at: new Date().toISOString(),
+        note: 'Demo executor has no detached process.',
+        taskId: contract.taskId,
+        attemptId: attempt.id
+      }
+    };
+  }
+
   async _run(context, resumed) {
     const { contract, attempt, signal, input } = context;
-    const stop = { confirmed: true, source: 'local_terminal', at: new Date().toISOString() };
+    const stop = {
+      confirmed: true,
+      source: 'local_terminal',
+      at: new Date().toISOString(),
+      taskId: contract.taskId,
+      attemptId: attempt.id,
+      ...(attempt.session_id || contract.collaboration?.sessionId ? { sessionId: attempt.session_id ?? contract.collaboration?.sessionId } : {})
+    };
     if (signal?.aborted) {
-      return { status: 'cancelled', error: { code: 'CANCELLED', message: 'Demo executor aborted before starting' }, stopEvidence: { confirmed: true, source: 'not_dispatched', at: new Date().toISOString() } };
+      return { status: 'cancelled', error: { code: 'CANCELLED', message: 'Demo executor aborted before starting' }, stopEvidence: { confirmed: true, source: 'not_dispatched', at: new Date().toISOString(), taskId: contract.taskId, attemptId: attempt.id } };
     }
     if (this.config.waitForInput && !resumed) {
       return { status: 'waiting_input', prompt: this.config.prompt ?? 'Provide input to continue the demo task.', stopEvidence: null };

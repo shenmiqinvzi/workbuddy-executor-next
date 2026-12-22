@@ -1,8 +1,8 @@
-import fs from 'node:fs';
 import { WbxError, assert, assertInteger, assertPlainObject, assertString, canonicalJson, isPlainObject, parseJson, randomId, redact, sha256 } from '../util.mjs';
 import { buildContract, contractHash, contractView, verifyContractIntegrity } from './contract.mjs';
 import { enforceModelPolicy, effectivePolicy, resolveSelection } from '../config.mjs';
 import { runCommandCheck, validateStopEvidence } from './checks.mjs';
+import { TaskUsageStore, validateBillingReconciliationInput } from '../resources/usage.mjs';
 
 const TERMINAL = new Set(['accepted', 'cancelled', 'failed', 'expired']);
 const ACTIVE = new Set(['queued', 'running', 'waiting_input', 'waiting_stop', 'needs_review', 'unknown']);
@@ -29,6 +29,60 @@ export class TaskService {
     this.now = now;
     this.cancelHandler = cancelHandler;
     this.idleWaiters = new Set();
+    // Created before ResourceService in the runtime, so the ledger owns its
+    // additive schema and reads quota snapshots directly from the shared db.
+    this.usage = new TaskUsageStore({ db, config, now: () => this.now() });
+  }
+
+  _resultUsageInput(result) {
+    const usage = result?.usage === undefined ? null : result.usage;
+    const cost = result?.cost;
+    let costAmount = null;
+    let costCurrency = result?.costCurrency ?? result?.currency ?? null;
+    if (typeof cost === 'number') costAmount = cost;
+    else if (isPlainObject(cost)) {
+      costAmount = cost.amount ?? cost.value ?? null;
+      costCurrency = cost.currency ?? costCurrency;
+    }
+    return { usage, costAmount, costCurrency };
+  }
+
+  _recordAttemptUsage(taskId, attemptId, contract, result, { resultStatus, attemptState }) {
+    const usageInput = this._resultUsageInput(result);
+    const outcome = this.usage.recordAttemptUsage({
+      taskId,
+      attemptId,
+      execution: contract.execution,
+      usage: usageInput.usage,
+      cost: usageInput.costAmount,
+      costCurrency: usageInput.costCurrency,
+      resultStatus,
+      attemptState,
+      observedAt: isPlainObject(usageInput.usage) ? usageInput.usage.observedAt : null
+    });
+    if (outcome.conflict) {
+      throw new WbxError('USAGE_ATTRIBUTION_CONFLICT', `Attempt ${attemptId} already has different usage attribution`, {
+        status: 409,
+        details: { taskId, attemptId }
+      });
+    }
+    return outcome;
+  }
+
+  _recordAdmissionRef(taskId, attemptId, stage, contract, overrides = {}) {
+    return this.usage.recordAdmissionRef({
+      taskId,
+      attemptId,
+      stage,
+      execution: contract.execution,
+      policy: contract.policy,
+      ...overrides
+    });
+  }
+
+  _recordSubmission(taskId, attemptId, contract, result, { resultStatus, attemptState }) {
+    this._recordAttemptUsage(taskId, attemptId, contract, result, { resultStatus, attemptState });
+    this._recordAdmissionRef(taskId, attemptId, 'result_submit', contract);
   }
 
   setCancelHandler(handler) {
@@ -133,11 +187,22 @@ export class TaskService {
     const checks = attempt ? this._checks(attempt.id) : [];
     const stop = parseJson(row.stop_json, null);
     const executor = this.config.executors[contract.execution.executorId];
-    const stopValidation = stop && executor ? validateStopEvidence(stop, executor.type, { now: this.now().getTime() }) : { ok: false };
+    const stopValidation = stop && executor ? this._validateStopEvidence(stop, executor.type, {
+      taskId: row.id,
+      attemptId: attempt?.id ?? null,
+      sessionId: this._attemptSession(attempt, contract)
+    }) : { ok: false };
     const acceptedReview = row.accepted_review_id
       ? this.db.get('SELECT * FROM reviews WHERE id = ?', row.accepted_review_id)
       : null;
     const allowedActions = this._allowedActions(row, contract, attempt, latestReview, checks, stopValidation, acceptedReview);
+    const usageAttribution = this.usage.getTaskUsage(taskId);
+    const quotaAdmissionRefs = this.usage.listAdmissionRefs({ taskId });
+    const quotaAdmissionVerification = quotaAdmissionRefs.map((ref) => ({
+      id: ref.id,
+      stage: ref.stage,
+      valid: this.usage.verifyQuotaAdmissionRef(ref).valid
+    }));
     const view = {
       id: row.id,
       displayState: row.state,
@@ -176,7 +241,11 @@ export class TaskService {
       result: parseJson(row.result_json, null),
       error: parseJson(row.error_json, null),
       allowedActions,
-      contract: contractView(contract, row.contract_hash)
+      contract: contractView(contract, row.contract_hash),
+      usageAttribution,
+      usage: usageAttribution,
+      quotaAdmissionRefs,
+      quotaAdmissionVerification
     };
     return view;
   }
@@ -198,7 +267,7 @@ export class TaskService {
   _allowedActions(row, contract, attempt, review, checks, stopValidation, acceptedReview) {
     const actions = [];
     const deadlineOpen = new Date(row.deadline_at).getTime() > this.now().getTime();
-    if (['queued', 'running', 'waiting_input', 'needs_review'].includes(row.state)) actions.push('cancel');
+    if (['queued', 'running', 'waiting_input', 'waiting_stop', 'needs_review', 'unknown'].includes(row.state)) actions.push('cancel');
     if (['waiting_stop', 'unknown'].includes(row.state)) actions.push('confirm_stop');
     if (row.state === 'waiting_input') actions.push('resume');
     if (row.state === 'needs_review') {
@@ -300,6 +369,20 @@ export class TaskService {
         details: { expected: expectedAttemptId, actual: attempt?.id ?? null }
       });
     }
+  }
+
+  _validateStopEvidence(evidence, executorType, { taskId = null, attemptId = null, sessionId = null, requireIdentity = true } = {}) {
+    return validateStopEvidence(evidence, executorType, {
+      now: this.now().getTime(),
+      taskId,
+      attemptId,
+      sessionId,
+      requireIdentity
+    });
+  }
+
+  _attemptSession(attempt, contract) {
+    return attempt?.session_id ?? contract?.collaboration?.sessionId ?? null;
   }
 
   _transition(row, to, { expectedRevision = null, eventType = null, eventPayload = {}, actor = 'system', attemptId = null, patch = {} } = {}) {
@@ -416,6 +499,7 @@ export class TaskService {
         }
         return this.getTaskView(contract.taskId);
       }
+      this.guard.assertScopeVerifiable(contract.workspace, contract.scope);
       this._consumePlan(contract.collaboration, contract.taskId, actor);
       const now = this.nowIso();
       const deadlineAt = new Date(this.now().getTime() + contract.timeoutSeconds * 1000).toISOString();
@@ -424,6 +508,7 @@ export class TaskService {
          VALUES (?, ?, ?, 1, 'queued', 0, ?, ?, ?, ?, ?, ?, ?)`,
         contract.taskId, canonicalJson(contract), hash, contract.maxAttempts, JSON.stringify(contract.execution), workspacePath, now, now, deadlineAt, operationId
       );
+      this._recordAdmissionRef(contract.taskId, null, 'create', contract);
       this._emit(contract.taskId, 'task.created', { state: 'queued', contractHash: hash, agreementVersion: contractView(contract, hash).agreementVersion }, { actor });
       this._audit('task.created', contract.taskId, { executorId: contract.execution.executorId, modelId: contract.execution.modelId, actor }, actor);
       return this.getTaskView(contract.taskId);
@@ -442,13 +527,22 @@ export class TaskService {
       );
       if (!row) return null;
       const contract = this._contract(row);
-      if (row.attempt_count >= row.max_attempts) {
-        const error = { code: 'ATTEMPT_LIMIT', message: 'No attempts remain for this task' };
+      try {
+        const { model } = resolveSelection(this.config, contract.execution);
+        enforceModelPolicy(contract.execution, model, contract.policy);
+      } catch (error) {
+        if (!['MODEL_UNVERIFIED', 'EXECUTOR_UNAVAILABLE', 'MODEL_POLICY_BLOCKED'].includes(error?.code)) throw error;
+        const reason = { code: error.code, message: error.message, details: error.details };
+        this._recordAdmissionRef(row.id, null, 'dispatch_blocked', contract, {
+          allowed: false,
+          blockedCode: error.code,
+          blockedReason: error.message
+        });
         const updated = this._transition(row, 'failed', {
           actor: 'system',
           eventType: 'task.failed',
-          eventPayload: { error },
-          patch: { error_json: JSON.stringify(error), finished_at: now, lease_owner: null, lease_expires_at: null }
+          eventPayload: { error: reason, dispatchBlocked: true },
+          patch: { error_json: JSON.stringify(reason), finished_at: now, lease_owner: null, lease_expires_at: null }
         });
         return { exhausted: true, task: this.getTaskView(updated.id) };
       }
@@ -466,6 +560,7 @@ export class TaskService {
            WHERE id = ? AND revision = ?`,
           now, workerId, leaseExpires, now, row.id, row.revision
         );
+        this._recordAdmissionRef(row.id, attempt.id, 'resume_dispatch', contract);
         this._emit(row.id, 'attempt.resumed', { attemptId: attempt.id, number: attempt.number }, { actor: 'system', attemptId: attempt.id });
         return {
           task: this._taskRow(row.id),
@@ -476,6 +571,16 @@ export class TaskService {
           resumed: true,
           workerId
         };
+      }
+      if (row.attempt_count >= row.max_attempts) {
+        const error = { code: 'ATTEMPT_LIMIT', message: 'No attempts remain for this task' };
+        const updated = this._transition(row, 'failed', {
+          actor: 'system',
+          eventType: 'task.failed',
+          eventPayload: { error },
+          patch: { error_json: JSON.stringify(error), finished_at: now, lease_owner: null, lease_expires_at: null }
+        });
+        return { exhausted: true, task: this.getTaskView(updated.id) };
       }
       const number = row.attempt_count + 1;
       const attemptId = randomId('att');
@@ -490,6 +595,7 @@ export class TaskService {
          WHERE id = ? AND revision = ?`,
         now, workerId, leaseExpires, number, now, row.id, row.revision
       );
+      this._recordAdmissionRef(row.id, attemptId, 'dispatch', contract);
       this._emit(row.id, 'attempt.started', { attemptId, number }, { actor: 'system', attemptId });
       return {
         task: this._taskRow(row.id),
@@ -504,14 +610,26 @@ export class TaskService {
   }
 
   heartbeat(taskId, attemptId, workerId, leaseSeconds = this.config.queue.leaseSeconds) {
-    const now = this.nowIso();
-    const leaseExpires = new Date(this.now().getTime() + leaseSeconds * 1000).toISOString();
-    const result = this.db.run(
-      `UPDATE tasks SET lease_expires_at = ? WHERE id = ? AND lease_owner = ? AND state IN ('running', 'waiting_input', 'waiting_stop')`,
-      leaseExpires, taskId, workerId
-    );
-    this.db.run('UPDATE attempts SET heartbeat_at = ? WHERE id = ? AND task_id = ?', now, attemptId, taskId);
-    return result.changes === 1;
+    const nowDate = this.now();
+    const now = nowDate.toISOString();
+    const leaseExpires = new Date(nowDate.getTime() + leaseSeconds * 1000).toISOString();
+    return this.db.transaction(() => {
+      const row = this._taskRow(taskId);
+      if (!row || row.lease_owner !== workerId) return false;
+      if (!['running', 'waiting_input', 'waiting_stop'].includes(row.state)) return false;
+      if (!row.lease_expires_at || row.lease_expires_at <= now) return false;
+      const current = this._currentAttempt(taskId);
+      if (!current || current.id !== attemptId) return false;
+      if (!['running', 'waiting_input', 'waiting_stop'].includes(current.state)) return false;
+      const result = this.db.run(
+        `UPDATE tasks SET lease_expires_at = ? WHERE id = ? AND lease_owner = ? AND state IN ('running', 'waiting_input', 'waiting_stop')
+           AND lease_expires_at IS NOT NULL AND lease_expires_at > ?`,
+        leaseExpires, taskId, workerId, now
+      );
+      if (result.changes !== 1) return false;
+      this.db.run('UPDATE attempts SET heartbeat_at = ? WHERE id = ? AND task_id = ?', now, attemptId, taskId);
+      return true;
+    });
   }
 
   _updateAttempt(attemptId, patch) {
@@ -535,15 +653,31 @@ export class TaskService {
       throw new WbxError('INVALID_TRANSITION', `Cannot submit a result while task is ${row.state}`, { status: 409 });
     }
     const now = this.nowIso();
+    if (row.deadline_at && row.deadline_at <= now) {
+      this.db.transaction(() => {
+        this._recordAttemptUsage(taskId, attemptId, contract, result, { resultStatus: 'expired', attemptState: 'expired' });
+        this.expireTask(taskId, {
+          reason: 'deadline_exceeded',
+          actor,
+          stopEvidence: result.stopEvidence ?? null
+        });
+      });
+      return this.getTaskView(taskId);
+    }
     const executor = this.config.executors[contract.execution.executorId];
     const stop = result.stopEvidence ?? null;
-    const stopValidation = stop ? validateStopEvidence(stop, executor?.type, { now: this.now().getTime() }) : { ok: false };
+    const stopValidation = stop ? this._validateStopEvidence(stop, executor?.type, {
+      taskId,
+      attemptId,
+      sessionId: result.sessionId ?? this._attemptSession(attempt, contract)
+    }) : { ok: false };
     let runChecks = false;
 
     if (status === 'waiting_input') {
       if (row.state !== 'running') throw new WbxError('INVALID_TRANSITION', 'Only a running task can wait for input', { status: 409 });
       const payload = { prompt: result.prompt ?? result.result ?? null, sessionId: result.sessionId ?? attempt.session_id ?? null };
       this.db.transaction(() => {
+        this._recordAdmissionRef(taskId, attemptId, 'waiting_input', contract);
         this._updateAttempt(attemptId, {
           state: 'waiting_input',
           heartbeat_at: now,
@@ -565,6 +699,7 @@ export class TaskService {
     if (status === 'completed') {
       if (!stopValidation.ok) {
         this.db.transaction(() => {
+          this._recordSubmission(taskId, attemptId, contract, result, { resultStatus: 'completed', attemptState: 'waiting_stop' });
           this._updateAttempt(attemptId, {
             state: 'waiting_stop',
             heartbeat_at: now,
@@ -587,8 +722,18 @@ export class TaskService {
         });
         return this.getTaskView(taskId);
       }
-      const artifacts = this._recordArtifacts(taskId, attemptId, contract, result.artifacts ?? []);
+      let artifacts = [];
       this.db.transaction(() => {
+        const freshRow = this._taskRow(taskId);
+        const freshAttempt = this._currentAttempt(taskId);
+        if (!freshRow || freshRow.revision !== row.revision) {
+          throw new WbxError('STALE_REVISION', 'Task changed while recording the completed attempt', { status: 409 });
+        }
+        if (!freshAttempt || freshAttempt.id !== attemptId) {
+          throw new WbxError('STALE_ATTEMPT', 'Attempt is no longer current', { status: 409 });
+        }
+        this._recordSubmission(taskId, attemptId, contract, result, { resultStatus: 'completed', attemptState: 'completed' });
+        artifacts = this._recordArtifacts(taskId, attemptId, contract, result.artifacts ?? []);
         this._updateAttempt(attemptId, {
           state: 'completed',
           ended_at: now,
@@ -625,6 +770,7 @@ export class TaskService {
     if (status === 'cancelled') {
       if (!stopValidation.ok) {
         this.db.transaction(() => {
+          this._recordSubmission(taskId, attemptId, contract, result, { resultStatus: 'cancelled', attemptState: 'waiting_stop' });
           this._updateAttempt(attemptId, { state: 'waiting_stop', stop_json: stop ? JSON.stringify(stop) : null, heartbeat_at: now });
           if (row.state === 'running') {
             this._transition(row, 'waiting_stop', {
@@ -638,6 +784,7 @@ export class TaskService {
         return this.getTaskView(taskId);
       }
       this.db.transaction(() => {
+        this._recordSubmission(taskId, attemptId, contract, result, { resultStatus: 'cancelled', attemptState: 'cancelled' });
         this._updateAttempt(attemptId, { state: 'cancelled', ended_at: now, stop_json: JSON.stringify(stop) });
         this._transition(row, 'cancelled', {
           actor,
@@ -654,6 +801,7 @@ export class TaskService {
       const error = result.error ?? { code: 'EXECUTOR_FAILED', message: 'Executor reported failure' };
       if (!stopValidation.ok) {
         this.db.transaction(() => {
+          this._recordSubmission(taskId, attemptId, contract, result, { resultStatus: 'failed', attemptState: 'waiting_stop' });
           this._updateAttempt(attemptId, {
             state: 'waiting_stop',
             error_json: JSON.stringify(error),
@@ -685,6 +833,7 @@ export class TaskService {
         return this.getTaskView(taskId);
       }
       this.db.transaction(() => {
+        this._recordSubmission(taskId, attemptId, contract, result, { resultStatus: 'failed', attemptState: 'failed' });
         this._updateAttempt(attemptId, {
           state: 'failed',
           ended_at: now,
@@ -714,6 +863,7 @@ export class TaskService {
 
     // unknown
     this.db.transaction(() => {
+      this._recordSubmission(taskId, attemptId, contract, result, { resultStatus: 'unknown', attemptState: 'unknown' });
       this._updateAttempt(attemptId, { state: 'unknown', error_json: JSON.stringify(result.error ?? { code: 'OUTCOME_UNKNOWN', message: 'Executor outcome is unknown' }) });
       this._transition(row, 'unknown', {
         actor,
@@ -729,21 +879,39 @@ export class TaskService {
   _recordArtifacts(taskId, attemptId, contract, artifacts) {
     const recorded = [];
     if (!Array.isArray(artifacts)) return recorded;
+    const perFileLimit = this.guard.maxFileBytes ?? this.config.workspace.maxFileBytes;
+    const totalLimit = this.config.workspace.maxArtifactBytes ?? 64 * 1024 * 1024;
+    let totalBytes = 0;
+    for (const extra of artifacts.slice(100)) {
+      this._emit(taskId, 'artifact.rejected', {
+        path: isPlainObject(extra) ? extra.path ?? null : null,
+        reason: 'artifact count limit exceeded (maximum 100)'
+      }, { actor: 'system', attemptId });
+    }
     for (const artifact of artifacts.slice(0, 100)) {
       if (!isPlainObject(artifact) || typeof artifact.path !== 'string') continue;
+      const remaining = totalLimit - totalBytes;
+      if (remaining <= 0) {
+        this._emit(taskId, 'artifact.rejected', { path: artifact.path, reason: 'artifact total byte limit exceeded' }, { actor: 'system', attemptId });
+        continue;
+      }
+      const maxBytes = Math.min(perFileLimit, remaining);
       try {
         const full = this.guard.resolveInside(contract.workspace, artifact.path, { name: 'artifact.path', mustExist: true });
-        const info = fs.statSync(full);
-        if (!info.isFile()) continue;
-        const hash = sha256(fs.readFileSync(full));
+        const content = this.guard.readFileBounded(full, { label: artifact.path, maxBytes });
+        totalBytes += content.length;
+        const hash = sha256(content);
         const id = randomId('art');
         this.db.run(
           'INSERT INTO artifacts(id, task_id, attempt_id, name, path, sha256, size, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)',
-          id, taskId, attemptId, artifact.name ?? artifact.path, artifact.path, hash, info.size, this.nowIso()
+          id, taskId, attemptId, artifact.name ?? artifact.path, artifact.path, hash, content.length, this.nowIso()
         );
         recorded.push(id);
       } catch (error) {
-        this._emit(taskId, 'artifact.rejected', { path: artifact.path, reason: error.message }, { actor: 'system', attemptId });
+        const reason = error?.code === 'WORKSPACE_FILE_UNVERIFIABLE' && remaining < perFileLimit
+          ? 'artifact total byte limit exceeded'
+          : error.message;
+        this._emit(taskId, 'artifact.rejected', { path: artifact.path, reason }, { actor: 'system', attemptId });
       }
     }
     return recorded;
@@ -769,19 +937,36 @@ export class TaskService {
         extraEnv: { WBX_TASK_ID: taskId, WBX_ATTEMPT_ID: attemptId }
       });
       let inputDigest = result.inputDigest;
+      let status = result.status;
+      let output = result.output;
+      let evidenceHash = result.evidenceHash;
       try {
         inputDigest = this.guard.snapshot(contract.workspace, check.inputs?.length ? check.inputs : ['**']).digest;
-      } catch {
-        // Preserve the pre-check digest when the post-check snapshot cannot be taken.
+      } catch (error) {
+        // A missing/invalid post-check snapshot means the evidence cannot be
+        // trusted. Fail closed as checker_error rather than preserving a stale
+        // pre-check digest that could later authorize acceptance.
+        status = 'checker_error';
+        inputDigest = null;
+        output = `${output ? `${output}\n` : ''}post-check input snapshot failed: ${error.message}`.slice(0, 200000);
+        evidenceHash = sha256(canonicalJson({
+          name: result.name,
+          status,
+          exitCode: result.exitCode,
+          output,
+          inputDigest,
+          startedAt: result.startedAt,
+          finishedAt: result.finishedAt
+        }));
       }
       const id = randomId('chk');
       this.db.run(
         `INSERT INTO check_runs(id, task_id, attempt_id, name, status, exit_code, duration_ms, output, created_at, evidence_hash, input_digest)
          VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-        id, taskId, attemptId, result.name, result.status, result.exitCode, result.durationMs, result.output, this.nowIso(), result.evidenceHash, inputDigest
+        id, taskId, attemptId, result.name, status, result.exitCode, result.durationMs, output, this.nowIso(), evidenceHash, inputDigest
       );
-      checkResults.push({ ...result, id });
-      this._emit(taskId, 'check.completed', { checkId: id, name: result.name, status: result.status, exitCode: result.exitCode, durationMs: result.durationMs }, { actor: 'system', attemptId });
+      checkResults.push({ ...result, status, output, inputDigest, evidenceHash, id });
+      this._emit(taskId, 'check.completed', { checkId: id, name: result.name, status, exitCode: result.exitCode, durationMs: result.durationMs }, { actor: 'system', attemptId });
     }
     let verdict = 'passed';
     if (checkResults.length === 0) verdict = 'manual_required';
@@ -799,7 +984,7 @@ export class TaskService {
       }
       this.db.run(
         `INSERT INTO reviews(id, task_id, attempt_id, verdict, summary, reviewer, independent, checks_json, created_at)
-         VALUES (?, ?, ?, ?, ?, ?, 1, ?, ?)`,
+         VALUES (?, ?, ?, ?, ?, ?, 0, ?, ?)`,
         reviewId, taskId, attemptId, verdict, summary, 'system:command-checks', JSON.stringify(checkResults.map((item) => ({
           name: item.name, status: item.status, exitCode: item.exitCode, durationMs: item.durationMs, evidenceHash: item.evidenceHash
         }))), this.nowIso()
@@ -811,11 +996,18 @@ export class TaskService {
     return this.getTaskView(taskId);
   }
 
-  createManualReview(taskId, { operationId, expectedRevision, expectedAttemptId = null, verdict = 'passed', summary = '', reviewer = 'user', independent = true, actor = 'user' } = {}) {
+  createManualReview(taskId, { operationId, expectedRevision, expectedAttemptId = null, verdict = 'passed', summary = '', reviewer = 'user', independent = false, actor = 'user', reviewerIndependentVerified = false } = {}) {
     assert(['passed', 'failed'].includes(verdict), 'VALIDATION_FAILED', 'Manual review verdict must be passed or failed');
     assertString(summary, 'summary', { min: 1, max: 4000 });
     assertString(reviewer, 'reviewer', { min: 1, max: 120 });
-    return this._operation({ operationId, kind: 'review.create', taskId, request: { expectedRevision, expectedAttemptId, verdict, summary, reviewer, independent }, actor }, () => {
+    // Independence is a property proven by the server-side reviewer pipeline,
+    // never a caller-supplied assertion.  Manual review remains useful, but it
+    // must not be able to unlock acceptance on its own.
+    if (independent === true && reviewerIndependentVerified !== true) {
+      throw new WbxError('REVIEW_NOT_INDEPENDENT', 'An independent review must be recorded by the verified reviewer pipeline', { status: 409 });
+    }
+    const effectiveIndependent = independent === true && reviewerIndependentVerified === true;
+    return this._operation({ operationId, kind: 'review.create', taskId, request: { expectedRevision, expectedAttemptId, verdict, summary, reviewer, independent: effectiveIndependent }, actor }, () => {
       const row = this._taskRow(taskId);
       this._assertRevision(row, expectedRevision);
       if (row.state !== 'needs_review') throw new WbxError('INVALID_TRANSITION', `Reviews require needs_review state, current=${row.state}`, { status: 409 });
@@ -825,7 +1017,7 @@ export class TaskService {
       this.db.run(
         `INSERT INTO reviews(id, task_id, attempt_id, verdict, summary, reviewer, independent, checks_json, created_at)
          VALUES (?, ?, ?, ?, ?, ?, ?, '[]', ?)`,
-        id, taskId, attempt.id, verdict, summary, reviewer, independent ? 1 : 0, this.nowIso()
+        id, taskId, attempt.id, verdict, summary, reviewer, effectiveIndependent ? 1 : 0, this.nowIso()
       );
       this.db.run('UPDATE tasks SET revision = revision + 1, updated_at = ? WHERE id = ? AND revision = ?', this.nowIso(), taskId, row.revision);
       this._emit(taskId, 'review.created', { reviewId: id, verdict, reviewer }, { actor, attemptId: attempt.id });
@@ -869,7 +1061,11 @@ export class TaskService {
       }
       const stop = parseJson(row.stop_json, null);
       const executor = this.config.executors[contract.execution.executorId];
-      const stopValidation = validateStopEvidence(stop, executor?.type, { now: this.now().getTime() });
+      const stopValidation = this._validateStopEvidence(stop, executor?.type, {
+        taskId,
+        attemptId: attempt.id,
+        sessionId: this._attemptSession(attempt, contract)
+      });
       if (!stopValidation.ok) throw new WbxError('STOP_UNCONFIRMED', `Stop is not confirmed (${stopValidation.reason})`, { status: 409 });
       const updated = this._transition(row, 'accepted', {
         actor,
@@ -883,7 +1079,9 @@ export class TaskService {
   }
 
   requestCancel(taskId, { operationId, expectedRevision, expectedAttemptId = null, reason = 'cancelled_by_user', actor = 'user' } = {}) {
+    let performed = false;
     const result = this._operation({ operationId, kind: 'task.cancel', taskId, request: { expectedRevision, expectedAttemptId, reason }, actor }, () => {
+      performed = true;
       const row = this._taskRow(taskId);
       this._assertRevision(row, expectedRevision);
       const contract = this._contract(row);
@@ -892,7 +1090,7 @@ export class TaskService {
       if (TERMINAL.has(row.state)) throw new WbxError('CANCELLED_TERMINAL', `Task is already terminal (${row.state})`, { status: 409 });
       const now = this.nowIso();
       if (row.state === 'queued') {
-        const stop = { confirmed: true, source: 'not_dispatched', at: now };
+        const stop = { confirmed: true, source: 'not_dispatched', at: now, taskId, attemptId: attempt?.id ?? null };
         const updated = this._transition(row, 'cancelled', {
           actor,
           eventType: 'task.cancelled',
@@ -904,7 +1102,11 @@ export class TaskService {
       if (row.state === 'needs_review') {
         const stop = parseJson(row.stop_json, null);
         const executor = this.config.executors[contract.execution.executorId];
-        const validation = validateStopEvidence(stop, executor?.type, { now: this.now().getTime() });
+        const validation = this._validateStopEvidence(stop, executor?.type, {
+          taskId,
+          attemptId: attempt?.id ?? null,
+          sessionId: this._attemptSession(attempt, contract)
+        });
         if (!validation.ok) throw new WbxError('STOP_UNCONFIRMED', `Stop is not confirmed (${validation.reason})`, { status: 409 });
         const updated = this._transition(row, 'cancelled', {
           actor,
@@ -914,26 +1116,42 @@ export class TaskService {
         });
         return this.getTaskView(updated.id);
       }
-      if (row.state === 'waiting_stop') return this.getTaskView(row.id);
-      if (row.state === 'waiting_input') {
-        const stop = { confirmed: true, source: 'not_running', at: now };
-        if (attempt) this._updateAttempt(attempt.id, { state: 'cancelled', ended_at: now, stop_json: JSON.stringify(stop) });
-        const updated = this._transition(row, 'cancelled', {
-          actor,
+      if (row.state === 'waiting_stop') {
+        if (row.cancel_requested) return this.getTaskView(row.id);
+        this.db.run(
+          'UPDATE tasks SET revision = revision + 1, updated_at = ?, cancel_requested = 1, cancel_reason = ? WHERE id = ? AND revision = ?',
+          now, reason, taskId, row.revision
+        );
+        const changed = this.db.get('SELECT revision, cancel_requested FROM tasks WHERE id = ?', taskId);
+        if (!changed || changed.revision !== row.revision + 1 || !changed.cancel_requested) {
+          throw new WbxError('STALE_REVISION', 'Task changed while requesting cancellation', { status: 409 });
+        }
+        this._emit(taskId, 'task.cancel_requested', {
+          reason,
           attemptId: attempt?.id ?? null,
-          eventType: 'task.cancelled',
-          eventPayload: { reason, stopConfirmed: true, stopSource: 'not_running' },
-          patch: {
-            cancel_requested: 1,
-            cancel_reason: reason,
-            stop_json: JSON.stringify(stop),
-            finished_at: now,
-            lease_owner: null,
-            lease_expires_at: null
-          }
-        });
-        return this.getTaskView(updated.id);
+          alreadyWaitingStop: true
+        }, { actor, attemptId: attempt?.id ?? null });
+        return this.getTaskView(taskId);
       }
+      if (row.state === 'unknown') {
+        // unknown already retains the capacity slot. Record the cancellation
+        // intent without an illegal transition to waiting_stop; the cancel
+        // handler must produce bound stop evidence before confirmStop can
+        // converge the task to cancelled.
+        this.db.run(
+          'UPDATE tasks SET revision = revision + 1, updated_at = ?, cancel_requested = 1, cancel_reason = ? WHERE id = ? AND revision = ?',
+          now, reason, taskId, row.revision
+        );
+        const changed = this.db.get('SELECT revision, cancel_requested FROM tasks WHERE id = ?', taskId);
+        if (!changed || changed.revision !== row.revision + 1 || !changed.cancel_requested) {
+          throw new WbxError('STALE_REVISION', 'Task changed while requesting cancellation', { status: 409 });
+        }
+        this._emit(taskId, 'task.cancel_requested', { reason, attemptId: attempt?.id ?? null, fromUnknown: true }, { actor, attemptId: attempt?.id ?? null });
+        return this.getTaskView(taskId);
+      }
+      // running and waiting_input both keep the slot while the executor is
+      // asked to stop. In particular, waiting_input is not proof that a
+      // remote session has stopped; only bound stop evidence may release it.
       const updated = this._transition(row, 'waiting_stop', {
         actor,
         eventType: 'task.cancel_requested',
@@ -942,9 +1160,10 @@ export class TaskService {
       });
       return this.getTaskView(updated.id);
     });
-    if (result?.state === 'waiting_stop' && this.cancelHandler) {
+    if (performed && ['waiting_stop', 'unknown'].includes(result?.state) && this.cancelHandler) {
       try {
-        this.cancelHandler(taskId, result.currentAttempt?.id ?? null, reason);
+        const notified = this.cancelHandler(taskId, result.currentAttempt?.id ?? null, reason);
+        Promise.resolve(notified).catch((error) => this.logger?.warn?.('cancel handler failed', { taskId, error: error.message }));
       } catch (error) {
         this.logger?.warn?.('cancel handler failed', { taskId, error: error.message });
       }
@@ -952,22 +1171,50 @@ export class TaskService {
     return result;
   }
 
-  async confirmStop(taskId, { attemptId = null, stopEvidence, result = undefined, actor = 'system' } = {}) {
+  async confirmStop(taskId, { attemptId = null, stopEvidence, result = undefined, usage = undefined, cost = undefined, actor = 'system' } = {}) {
     const row = this._taskRow(taskId);
     const contract = this._contract(row);
     const attempt = this._currentAttempt(taskId);
     if (attemptId) this._assertAttempt(attempt, attemptId);
     if (!attempt) throw new WbxError('STALE_ATTEMPT', 'No current attempt to confirm', { status: 409 });
     const executor = this.config.executors[contract.execution.executorId];
-    const validation = validateStopEvidence(stopEvidence, executor?.type, { now: this.now().getTime() });
+    const sessionId = this._attemptSession(attempt, contract);
+    // confirmStop is an explicit operator assertion. Bind a missing identity to
+    // the task/attempt selected by this call; a supplied wrong identity still
+    // fails validation below. Executor results never get this normalization.
+    const stop = isPlainObject(stopEvidence)
+      ? {
+          ...stopEvidence,
+          ...(stopEvidence.taskId === undefined ? { taskId } : {}),
+          ...(stopEvidence.attemptId === undefined ? { attemptId: attempt.id } : {}),
+          ...(sessionId && stopEvidence.sessionId === undefined ? { sessionId } : {})
+        }
+      : stopEvidence;
+    const validation = this._validateStopEvidence(stop, executor?.type, {
+      taskId,
+      attemptId: attempt.id,
+      sessionId
+    });
     if (!validation.ok) throw new WbxError('STOP_UNCONFIRMED', `Stop is not confirmed (${validation.reason})`, { status: 409 });
     const now = this.nowIso();
     let runChecks = false;
     let target = null;
     this.db.transaction(() => {
       const fresh = this._taskRow(taskId);
-      if (!['waiting_stop', 'running', 'unknown'].includes(fresh.state)) return;
-      this._updateAttempt(attempt.id, { stop_json: JSON.stringify(stopEvidence), heartbeat_at: now });
+      if (!['waiting_stop', 'running', 'unknown', 'waiting_input', 'needs_review', 'queued'].includes(fresh.state)) return;
+      this._recordAdmissionRef(taskId, attempt.id, 'stop_confirmed', contract);
+      if (!this.usage.getAttemptRecord(taskId, attempt.id)) {
+        const usagePayload = {
+          ...(isPlainObject(result) ? result : {}),
+          ...(usage === undefined ? {} : { usage }),
+          ...(cost === undefined ? {} : { cost })
+        };
+        this._recordAttemptUsage(taskId, attempt.id, contract, usagePayload, {
+          resultStatus: result?.status ?? 'stop_confirmed',
+          attemptState: 'stopped'
+        });
+      }
+      this._updateAttempt(attempt.id, { stop_json: JSON.stringify(stop), heartbeat_at: now });
       if (fresh.cancel_requested) {
         this._updateAttempt(attempt.id, { state: 'cancelled', ended_at: now });
         this._transition(fresh, 'cancelled', {
@@ -975,9 +1222,39 @@ export class TaskService {
           attemptId: attempt.id,
           eventType: 'task.cancelled',
           eventPayload: { reason: fresh.cancel_reason ?? 'cancelled_by_user', stopConfirmed: true },
-          patch: { stop_json: JSON.stringify(stopEvidence), finished_at: now, lease_owner: null, lease_expires_at: null }
+          patch: {
+            stop_json: JSON.stringify(stop),
+            finished_at: now,
+            lease_owner: null,
+            lease_expires_at: null,
+            pending_status: null,
+            pending_error_json: null
+          }
         });
         target = 'cancelled';
+        return;
+      }
+      if (fresh.pending_status === 'expired') {
+        if (['running', 'waiting_input', 'waiting_stop', 'queued'].includes(attempt.state)) {
+          this._updateAttempt(attempt.id, { state: 'expired', ended_at: now, heartbeat_at: now });
+        }
+        this._transition(fresh, 'expired', {
+          actor,
+          attemptId: attempt.id,
+          eventType: 'task.expired',
+          eventPayload: { reason: fresh.cancel_reason ?? 'deadline_exceeded', stopConfirmed: true, deadlineAt: fresh.deadline_at },
+          patch: {
+            stop_json: JSON.stringify(stop),
+            pending_status: null,
+            pending_error_json: null,
+            cancel_requested: 1,
+            cancel_reason: fresh.cancel_reason ?? 'deadline_exceeded',
+            finished_at: now,
+            lease_owner: null,
+            lease_expires_at: null
+          }
+        });
+        target = 'expired';
         return;
       }
       if (fresh.result_json !== null || result !== undefined) {
@@ -988,7 +1265,7 @@ export class TaskService {
           attemptId: attempt.id,
           eventType: 'attempt.completed',
           eventPayload: { status: 'completed', stopConfirmed: true },
-          patch: { result_json: resultJson, stop_json: JSON.stringify(stopEvidence), lease_owner: null, lease_expires_at: null }
+          patch: { result_json: resultJson, stop_json: JSON.stringify(stop), lease_owner: null, lease_expires_at: null }
         });
         target = 'needs_review';
         runChecks = true;
@@ -1005,7 +1282,7 @@ export class TaskService {
           eventPayload: { error, stopConfirmed: true },
           patch: {
             error_json: errorJson,
-            stop_json: JSON.stringify(stopEvidence),
+            stop_json: JSON.stringify(stop),
             pending_status: null,
             pending_error_json: null,
             finished_at: now,
@@ -1030,7 +1307,7 @@ export class TaskService {
           eventPayload: { error, stopConfirmed: true, reason: 'outcome_unknown' },
           patch: {
             error_json: errorJson,
-            stop_json: JSON.stringify(stopEvidence),
+            stop_json: JSON.stringify(stop),
             finished_at: now,
             lease_owner: null,
             lease_expires_at: null
@@ -1045,7 +1322,7 @@ export class TaskService {
         attemptId: attempt.id,
         eventType: 'task.unknown',
         eventPayload: { reason: 'stop_confirmed_without_result' },
-        patch: { stop_json: JSON.stringify(stopEvidence), lease_owner: null, lease_expires_at: null }
+        patch: { stop_json: JSON.stringify(stop), lease_owner: null, lease_expires_at: null }
       });
       target = 'unknown';
     });
@@ -1071,7 +1348,11 @@ export class TaskService {
       if (row.state === 'needs_review') {
         const contract = this._contract(row);
         const executor = this.config.executors[contract.execution.executorId];
-        const validation = validateStopEvidence(parseJson(row.stop_json, null), executor?.type, { now: this.now().getTime() });
+        const validation = this._validateStopEvidence(parseJson(row.stop_json, null), executor?.type, {
+          taskId,
+          attemptId: attempt?.id ?? null,
+          sessionId: this._attemptSession(attempt, contract)
+        });
         if (!validation.ok) throw new WbxError('STOP_UNCONFIRMED', `Stop is not confirmed (${validation.reason})`, { status: 409 });
       }
       const updated = this._transition(row, 'queued', {
@@ -1120,36 +1401,131 @@ export class TaskService {
     });
   }
 
-  expireTask(taskId, { actor = 'system', reason = 'deadline_exceeded' } = {}) {
+  expireTask(taskId, { actor = 'system', reason = 'deadline_exceeded', stopEvidence = null } = {}) {
     const row = this._taskRow(taskId);
     if (TERMINAL.has(row.state)) return this.getTaskView(taskId);
+    const contract = this._contract(row);
     const attempt = this._currentAttempt(taskId);
-    const updated = this.db.transaction(() => {
-      if (attempt && ['running', 'waiting_input', 'waiting_stop'].includes(attempt.state)) {
-        this._updateAttempt(attempt.id, { state: 'expired', ended_at: this.nowIso(), heartbeat_at: this.nowIso() });
-      }
-      return this._transition(row, 'expired', {
-        actor,
-        attemptId: attempt?.id ?? null,
-        eventType: 'task.expired',
-        eventPayload: { reason, deadlineAt: row.deadline_at },
-        patch: { finished_at: this.nowIso(), lease_owner: null, lease_expires_at: null, pending_status: null, pending_error_json: null }
+    const executor = this.config.executors[contract.execution.executorId];
+    const now = this.nowIso();
+    let requestCancellation = false;
+
+    const expireNow = (evidence, nextState = 'expired') => {
+      this.db.transaction(() => {
+        const fresh = this._taskRow(taskId);
+        if (TERMINAL.has(fresh.state)) return;
+        if (attempt && ['running', 'waiting_input', 'waiting_stop', 'queued', 'unknown'].includes(attempt.state)) {
+          this._updateAttempt(attempt.id, { state: 'expired', ended_at: now, heartbeat_at: now });
+        }
+        this._transition(fresh, 'expired', {
+          actor,
+          attemptId: attempt?.id ?? null,
+          eventType: 'task.expired',
+          eventPayload: { reason, deadlineAt: fresh.deadline_at, stopConfirmed: true },
+          patch: {
+            stop_json: JSON.stringify(evidence),
+            finished_at: now,
+            lease_owner: null,
+            lease_expires_at: null,
+            pending_status: null,
+            pending_error_json: null
+          }
+        });
       });
-    });
-    return this.getTaskView(updated.id);
+    };
+
+    const holdExpiry = (fresh, { moveToWaitingStop = false } = {}) => {
+      let changed = false;
+      this.db.transaction(() => {
+        const current = this._taskRow(taskId);
+        if (TERMINAL.has(current.state)) return;
+        const move = moveToWaitingStop && ['running', 'waiting_input'].includes(current.state);
+        if (current.pending_status === 'expired' && (current.state === 'waiting_stop' || !move)) return;
+        if (move) {
+          this._transition(current, 'waiting_stop', {
+            actor,
+            attemptId: attempt?.id ?? null,
+            eventType: 'task.expiry_pending',
+            eventPayload: { reason, deadlineAt: current.deadline_at, stopConfirmed: false },
+            patch: {
+              pending_status: 'expired',
+              pending_error_json: JSON.stringify({ code: 'DEADLINE_EXCEEDED', reason }),
+              lease_owner: null,
+              lease_expires_at: null
+            }
+          });
+        } else {
+          const nextRevision = current.revision + 1;
+          this.db.run(
+            'UPDATE tasks SET revision = ?, updated_at = ?, pending_status = ?, pending_error_json = ?, lease_owner = NULL, lease_expires_at = NULL WHERE id = ? AND revision = ?',
+            nextRevision, now, 'expired', JSON.stringify({ code: 'DEADLINE_EXCEEDED', reason }), taskId, current.revision
+          );
+          const changedRow = this.db.get('SELECT revision FROM tasks WHERE id = ?', taskId);
+          if (!changedRow || changedRow.revision !== nextRevision) {
+            throw new WbxError('STALE_REVISION', 'Task changed while recording expiry', { status: 409 });
+          }
+          this._emit(taskId, 'task.expiry_pending', {
+            reason,
+            deadlineAt: current.deadline_at,
+            stopConfirmed: false,
+            state: current.state
+          }, { actor, attemptId: attempt?.id ?? null });
+        }
+        changed = true;
+      });
+      if (changed) requestCancellation = true;
+      return changed;
+    };
+
+    if (row.state === 'queued') {
+      const resumedRemoteSession = attempt?.state === 'waiting_input';
+      if (resumedRemoteSession) {
+        holdExpiry(row);
+      } else {
+        expireNow({ confirmed: true, source: 'not_dispatched', at: now, taskId, attemptId: attempt?.id ?? null, note: 'Deadline exceeded before dispatch.' });
+      }
+    } else {
+      const evidence = stopEvidence ?? parseJson(row.stop_json, null);
+      const validation = this._validateStopEvidence(evidence, executor?.type, {
+        taskId,
+        attemptId: attempt?.id ?? null,
+        sessionId: this._attemptSession(attempt, contract)
+      });
+      if (validation.ok) {
+        expireNow(evidence);
+      } else if (['running', 'waiting_input'].includes(row.state)) {
+        holdExpiry(row, { moveToWaitingStop: true });
+      } else {
+        // waiting_stop, unknown and needs_review can already be holding a slot
+        // without usable stop evidence. Persist the pending expiry without an
+        // illegal state transition; confirmStop will converge it later.
+        holdExpiry(row);
+      }
+    }
+
+    if (requestCancellation && this.cancelHandler) {
+      try {
+        const notified = this.cancelHandler(taskId, attempt?.id ?? null, reason);
+        Promise.resolve(notified).catch((error) => this.logger?.warn?.('expiry cancel handler failed', { taskId, error: error.message }));
+      } catch (error) {
+        this.logger?.warn?.('expiry cancel handler failed', { taskId, error: error.message });
+      }
+    }
+    return this.getTaskView(taskId);
   }
 
   recoverInterrupted({ workerId = null, all = false } = {}) {
     const now = this.nowIso();
-    const rows = all
-      ? this.db.all("SELECT * FROM tasks WHERE state IN ('running', 'waiting_stop')")
-      : this.db.all(
-        `SELECT * FROM tasks WHERE state IN ('running', 'waiting_stop')
-           AND (lease_expires_at IS NULL OR lease_expires_at <= ? OR (? IS NOT NULL AND lease_owner = ?))`,
-        now, workerId, workerId
-      );
     let recovered = 0;
+    const taskIds = [];
     this.db.transaction(() => {
+      const rows = all
+        ? this.db.all("SELECT * FROM tasks WHERE state IN ('running', 'waiting_stop')")
+        : this.db.all(
+          `SELECT * FROM tasks WHERE state IN ('running', 'waiting_stop')
+             AND (lease_expires_at IS NULL OR lease_expires_at <= ? OR (? IS NOT NULL AND lease_owner = ?))`,
+          now, workerId, workerId
+        );
       for (const row of rows) {
         const attempt = this._currentAttempt(row.id);
         if (attempt) this._updateAttempt(attempt.id, { state: 'unknown', error_json: JSON.stringify({ code: 'OUTCOME_UNKNOWN', message: 'Process interrupted before a terminal stop was observed' }) });
@@ -1160,10 +1536,13 @@ export class TaskService {
           eventPayload: { reason: 'lease_expired_or_process_restart', observedAt: now },
           patch: { lease_owner: null, lease_expires_at: null, pending_status: null, pending_error_json: null, error_json: JSON.stringify({ code: 'OUTCOME_UNKNOWN', message: 'Process interrupted before a terminal stop was observed' }) }
         });
-        if (updated) recovered += 1;
+        if (updated) {
+          recovered += 1;
+          taskIds.push(row.id);
+        }
       }
     });
-    return { recovered };
+    return { recovered, taskIds };
   }
 
   getStats() {
@@ -1177,11 +1556,16 @@ export class TaskService {
     const accepted = byState.accepted ?? 0;
     const terminal = accepted + (byState.failed ?? 0) + (byState.cancelled ?? 0) + (byState.expired ?? 0);
     const attemptTotal = Object.values(attemptsByState).reduce((sum, count) => sum + count, 0);
+    const usageAttribution = this.usage.getUsageSummary({ includeTaskGroups: true, includeModelGroups: true });
     return {
       generatedAt: this.nowIso(),
       tasks: { total, byState },
       attempts: { total: attemptTotal, byState: attemptsByState },
       checks: { byStatus: checksByStatus },
+      usageAttribution,
+      usage: usageAttribution,
+      quotaAdmission: this.usage.admissionStats(),
+      quotaAdmissionRefs: this.usage.listAdmissionRefs({ limit: 2000 }),
       acceptance: {
         accepted,
         terminal,
@@ -1202,14 +1586,50 @@ export class TaskService {
     };
   }
 
+  getTaskUsage(taskId, options = {}) {
+    return this.usage.getTaskUsage(taskId, options);
+  }
+
+  getUsageSummary(options = {}) {
+    return this.usage.getUsageSummary(options);
+  }
+
+  listUnattributedTasks(options = {}) {
+    return this.usage.listUnattributedTasks(options);
+  }
+
+  listMissingUsageItems(options = {}) {
+    return this.usage.listMissingUsageItems(options);
+  }
+
+  listAdmissionRefs(options = {}) {
+    return this.usage.listAdmissionRefs(options);
+  }
+
+  verifyQuotaAdmissionRef(refOrId) {
+    return this.usage.verifyQuotaAdmissionRef(refOrId);
+  }
+
+  validateBillingReconciliation(input) {
+    return validateBillingReconciliationInput(input);
+  }
+
+  reconcileUsageWithBill(input, options = {}) {
+    return this.usage.reconcileWithBill(input, options);
+  }
+
   exportTask(taskId) {
     const view = this.getTaskView(taskId);
+    const { usage, usageAttribution, quotaAdmissionRefs, quotaAdmissionVerification, ...redactableView } = view;
     const attempts = this.db.all('SELECT * FROM attempts WHERE task_id = ? ORDER BY number ASC', taskId).map((row) => this._attemptView(row));
     const events = this.listEvents(taskId, { limit: 5000 }).events;
     return {
       exportedAt: this.nowIso(),
       schemaVersion: 1,
-      task: redact(view),
+      // Usage fields include token counts whose key names match the generic
+      // secret redactor. They are numeric attribution data, so re-attach them
+      // after redacting the rest of the task instead of redacting them away.
+      task: { ...redact(redactableView), usage, usageAttribution, quotaAdmissionRefs, quotaAdmissionVerification },
       attempts: redact(attempts),
       events: redact(events),
       reviews: redact(this._reviews(taskId)),
