@@ -1,0 +1,26 @@
+# Runtime and local data
+node_modules/
+data/
+logs/
+*.log
+*.sqlite
+*.sqlite-shm
+*.sqlite-wal
+.env
+.env.local
+
+# Local experiments and coverage
+tmp-*/
+coverage/
+.vs/
+
+# Desktop build outputs
+desktop/bin/
+desktop/obj/
+desktop/**/bin/
+desktop/**/obj/
+
+# Operating system and editor files
+.DS_Store
+Thumbs.db
+*.swp

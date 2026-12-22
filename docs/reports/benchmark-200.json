@@ -1,0 +1,19 @@
+﻿{
+  "generatedAt": "2026-12-22T05:03:27.501Z",
+  "node": "v24.19.0",
+  "platform": "win32 10.0.26100 x64",
+  "cpu": "13th Gen Intel(R) Core(TM) i7-13700H",
+  "iterations": 200,
+  "createTaskMs": {
+    "min": 2.3116,
+    "p50": 3.3983,
+    "p95": 6.8132,
+    "p99": 18.4926,
+    "max": 28.423,
+    "mean": 4.066291999999999
+  },
+  "listTasksMs": 81.7397,
+  "listedTasks": 210,
+  "totalTasks": 210,
+  "note": "Local task service operations only; excludes model execution, network, UI rendering and LLM time."
+}

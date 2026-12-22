@@ -1,0 +1,17 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <OutputType>WinExe</OutputType>
+    <TargetFramework>net10.0-windows</TargetFramework>
+    <UseWindowsForms>true</UseWindowsForms>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <Nullable>enable</Nullable>
+    <EnableWindowsTargeting>true</EnableWindowsTargeting>
+    <AssemblyName>WorkBuddyNext.Desktop</AssemblyName>
+    <RootNamespace>WorkBuddyNext.Desktop</RootNamespace>
+  </PropertyGroup>
+  <ItemGroup>
+    <Compile Remove="WorkBuddyNext.Desktop.Tests\**\*.cs" />
+    <EmbeddedResource Remove="WorkBuddyNext.Desktop.Tests\**\*" />
+    <None Remove="WorkBuddyNext.Desktop.Tests\**\*" />
+  </ItemGroup>
+</Project>

@@ -1,0 +1,64 @@
+{
+  "generatedAt": "2026-12-22T05:02:50.328Z",
+  "project": {
+    "name": "workbuddy-executor-next",
+    "version": "0.1.0",
+    "license": "Apache-2.0"
+  },
+  "npm": {
+    "dependencies": [],
+    "devDependencies": [],
+    "thirdPartyPackageCount": 0
+  },
+  "dotnet": {
+    "projects": [
+      {
+        "path": "desktop/WorkBuddyNext.Desktop.Tests/WorkBuddyNext.Desktop.Tests.csproj",
+        "packageReferences": [],
+        "targetFrameworks": [
+          "net10.0-windows"
+        ]
+      },
+      {
+        "path": "desktop/WorkBuddyNext.Desktop.csproj",
+        "packageReferences": [],
+        "targetFrameworks": [
+          "net10.0-windows"
+        ]
+      }
+    ],
+    "packageReferenceCount": 0
+  },
+  "platform": [
+    {
+      "name": "Node.js",
+      "version": "v24.19.0",
+      "license": "MIT",
+      "role": "runtime; bundled third-party components use licenses shipped with Node.js"
+    },
+    {
+      "name": ".NET SDK / Windows Desktop Runtime",
+      "version": "10.0.401",
+      "license": "MIT",
+      "role": "build and desktop runtime platform"
+    },
+    {
+      "name": "Windows Forms",
+      "version": "included in Windows Desktop Runtime",
+      "license": "MIT",
+      "role": "desktop UI framework reference"
+    },
+    {
+      "name": "node:sqlite",
+      "version": "bundled with Node.js",
+      "license": "Node.js license (SQLite component is public domain where applicable)",
+      "role": "embedded SQLite database"
+    },
+    {
+      "name": "Git",
+      "version": "git version 2.54.0.windows.1",
+      "license": "GPL-2.0-only (tooling)",
+      "role": "version control tooling, not linked or distributed"
+    }
+  ]
+}

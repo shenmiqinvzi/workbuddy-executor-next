@@ -1,0 +1,33 @@
+{
+  "name": "workbuddy-executor-next",
+  "version": "0.1.0",
+  "description": "Independent, local-first task gateway and workbench for WorkBuddy, Codex and DSH executors.",
+  "type": "module",
+  "private": true,
+  "license": "Apache-2.0",
+  "engines": {
+    "node": ">=22.13.0"
+  },
+  "bin": {
+    "wbx": "./bin/wbx.mjs"
+  },
+  "scripts": {
+    "start": "node --disable-warning=ExperimentalWarning bin/wbx.mjs serve",
+    "workbench": "node --disable-warning=ExperimentalWarning bin/wbx.mjs workbench",
+    "mcp": "node --disable-warning=ExperimentalWarning bin/wbx.mjs mcp",
+    "doctor": "node --disable-warning=ExperimentalWarning bin/wbx.mjs doctor",
+    "test": "node --disable-warning=ExperimentalWarning --test --test-concurrency=1 test/*.test.mjs",
+    "test:watch": "node --disable-warning=ExperimentalWarning --test --watch test/*.test.mjs",
+    "audit": "node scripts/audit-provenance.mjs",
+    "audit:legacy": "node scripts/audit-provenance.mjs --legacy ../workbuddy-executor-publish",
+    "licenses": "node scripts/license-inventory.mjs",
+    "benchmark": "node scripts/benchmark.mjs 200",
+    "init": "node --disable-warning=ExperimentalWarning bin/wbx.mjs init",
+    "build:desktop": "dotnet build desktop/WorkBuddyNext.Desktop.csproj -c Release",
+    "test:desktop": "dotnet run --project desktop/WorkBuddyNext.Desktop.Tests/WorkBuddyNext.Desktop.Tests.csproj -c Release",
+    "desktop:build": "dotnet build desktop/WorkBuddyNext.Desktop.csproj -c Release",
+    "desktop:test": "dotnet run --project desktop/WorkBuddyNext.Desktop.Tests/WorkBuddyNext.Desktop.Tests.csproj -c Release"
+  },
+  "dependencies": {},
+  "devDependencies": {}
+}
